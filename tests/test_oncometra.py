@@ -429,6 +429,51 @@ def test_local_catalog_opens_one_timepoint(clients):
     assert again.json()["study_id"] == body["study_id"]
 
 
+def test_opening_an_exam_places_a_mask_already_computed_for_that_volume(clients):
+    from app.oncometra_models import WorkspaceAssignment
+    from app.services.exam_autoseg import series_result_dir
+
+    admin, _, _ = clients
+    root = Path(os.environ["APP_STORAGE_ROOT"]) / "masked"
+    series = "1.2.3.4.5.91"
+    _write_ct_series(root / "PAT1" / "2016-01-02-NA-aaa-11111" / "2-Portal-aaaa1", "P1", series)
+    opened = admin.post("/api/projects/lung-ct/local-catalog/open", json={
+        "path": "masked", "patient_id": "PAT1",
+        "timepoint_id": "PAT1/2016-01-02-NA-aaa-11111/2-Portal-aaaa1"})
+    assert opened.status_code == 200, opened.text
+    study_id = opened.json()["study_id"]
+    assert admin.get(f"/api/studies/{study_id}/organs").status_code == 404
+    with SessionLocal() as db:
+        case_id = db.get(WorkspaceAssignment, study_id).case_id
+    image_path = Path(os.environ["APP_STORAGE_ROOT"]) / "workspace" / "cases" / case_id / "image.nii.gz"
+    stored = series_result_dir(series)
+    stored.mkdir(parents=True, exist_ok=True)
+    foreign = sitk.Image(2, 2, 2, sitk.sitkUInt16)
+    sitk.WriteImage(foreign, str(stored / "organs.nii.gz"), True)
+    still_closed = admin.post("/api/projects/lung-ct/local-catalog/open", json={
+        "path": "masked", "patient_id": "PAT1",
+        "timepoint_id": "PAT1/2016-01-02-NA-aaa-11111/2-Portal-aaaa1"})
+    assert still_closed.status_code == 200
+    assert (stored / "organs.nii.gz").is_file()
+    assert admin.get(f"/api/studies/{study_id}/organs").status_code == 404
+    image = sitk.ReadImage(str(image_path))
+    labels = sitk.Image(image.GetSize(), sitk.sitkUInt16)
+    labels.CopyInformation(image)
+    array = sitk.GetArrayFromImage(labels)
+    array[0, 0, 0] = 5
+    ready = sitk.GetImageFromArray(array)
+    ready.CopyInformation(image)
+    sitk.WriteImage(ready, str(stored / "organs.nii.gz"), True)
+    placed = admin.post("/api/projects/lung-ct/local-catalog/open", json={
+        "path": "masked", "patient_id": "PAT1",
+        "timepoint_id": "PAT1/2016-01-02-NA-aaa-11111/2-Portal-aaaa1"})
+    assert placed.status_code == 200, placed.text
+    organs = admin.get(f"/api/studies/{study_id}/organs")
+    assert organs.status_code == 200, organs.text
+    assert any(item["id"] == 5 for item in organs.json()["legend"])
+    assert (Path(os.environ["APP_STORAGE_ROOT"]) / "workspace" / "cases" / case_id / "organ_labels.nii.gz").is_file()
+
+
 def _write_seg_header(directory: Path):
     import pydicom
     from pydicom.dataset import FileDataset, FileMetaDataset

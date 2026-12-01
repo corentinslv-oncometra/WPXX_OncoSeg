@@ -303,7 +303,7 @@ async function openBrowsed(target){
   const timepointId=target?.timepoint_id||$('browse-time')?.value||browse.timepointId;
   if($('browse-menu')) $('browse-menu').textContent='Ouverture…';
   if($('browse-open')){$('browse-open').disabled=true;$('browse-open').textContent='Ouverture…';}
-  showImportProgress('Ouverture de l’examen', {message:'Lecture de la série et écriture du volume…'});
+  showImportProgress('Ouverture de l’examen', {message:'Lecture du volume. Le masque déjà calculé est posé s’il existe.'});
   let result;
   try{
     result=await api(`/api/projects/${browse.projectId}/local-catalog/open`,{path:browse.path,patient_id:patientId,timepoint_id:timepointId});

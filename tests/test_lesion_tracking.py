@@ -279,6 +279,23 @@ def test_registration_starts_on_the_cancer_organ_and_keeps_the_volume_center_wit
     assert registrar.seen == "lung"
 
 
+def test_registration_stays_on_the_cancer_organ_when_other_organs_disagree():
+    shape = (16, 16, 40)
+    fixed_organs = np.zeros(shape, np.int32)
+    moving_organs = np.zeros(shape, np.int32)
+    fixed_organs[_ball(shape, (8, 8, 10), 4)] = 5
+    moving_organs[_ball(shape, (8, 8, 26), 4)] = 5
+    fixed_organs[:, :, 30:40] = 1
+    moving_organs[:, :, 0:10] = 1
+    empty = np.zeros(shape, np.int32)
+    fixed = _exam("t0", fixed_organs, empty)
+    moving = _exam("t1", moving_organs, empty)
+    registrar = SimpleItkAnatomyRegistrar(affine_iterations=40, demons_iterations=0)
+    registrar.organ = "liver"
+    warped = registrar.warp_labels(fixed, moving, moving_organs)
+    assert dice(warped == 5, fixed_organs == 5) > 0.6
+
+
 def test_registration_brings_a_shifted_liver_lesion_back():
     shape = (16, 16, 32)
     fixed_liver = _ball(shape, (8, 8, 10), 5)

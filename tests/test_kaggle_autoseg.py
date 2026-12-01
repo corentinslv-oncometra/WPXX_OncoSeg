@@ -230,6 +230,17 @@ def test_a_token_without_cancel_permission_does_not_raise(monkeypatch):
     kaggle_autoseg._cancel_unsupported = False
 
 
+def test_a_finished_previous_session_is_not_taken_as_this_run(monkeypatch):
+    monkeypatch.setattr(kaggle_autoseg.time, "sleep", lambda _seconds: None)
+    states = iter(("COMPLETE", "COMPLETE", "QUEUED", "COMPLETE"))
+
+    class Api:
+        def kernels_status(self, ref):
+            return {"status": next(states)}
+
+    kaggle_autoseg._wait_kernel(Api(), "reader/oncometra-totalseg", lambda _detail: None)
+
+
 def test_the_kernel_wait_stops_as_soon_as_the_reader_cancels():
     stop = threading.Event()
 
@@ -264,8 +275,27 @@ def test_a_push_is_repeated_until_the_dataset_stays_attached(tmp_path, monkeypat
             )
 
     api = Api()
-    kaggle_autoseg._push_kernel(api, kernel, "reader/oncometra-totalseg", "reader/oncometra-exam")
+    assert kaggle_autoseg._push_kernel(api, kernel, "reader/oncometra-totalseg", "reader/oncometra-exam") == 3
     assert api.pushes == 3
+
+
+def test_a_dataset_listing_is_read_past_the_first_page():
+    class Api:
+        def dataset_list_files(self, ref, page_token=None, page_size=20):
+            if page_token is None:
+                files = [type("File", (), {"name": f"v{index}.nii"})() for index in range(page_size)]
+                return type("Listing", (), {"files": files, "next_page_token": "next"})()
+            files = [type("File", (), {"name": name})() for name in ("job.json", "last.nii")]
+            return type("Listing", (), {"files": files, "next_page_token": None})()
+
+    expected = {"job.json", "v0.nii.gz", "last.nii.gz"}
+    assert kaggle_autoseg._dataset_has_files(Api(), "reader/oncometra-exam", expected) is True
+
+
+def test_a_ready_dataset_still_needs_the_volumes_from_this_upload():
+    present = {"job.json", "old.nii"}
+    assert kaggle_autoseg._names_cover(present, {"job.json", "new.nii.gz"}) is False
+    assert kaggle_autoseg._names_cover({"job.json", "new.nii"}, {"job.json", "new.nii.gz"}) is True
 
 
 def test_push_fails_when_the_dataset_never_attaches(tmp_path, monkeypatch):

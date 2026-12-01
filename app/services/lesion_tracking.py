@@ -1,9 +1,9 @@
-"""Track lesions across time using the segmented organs as a stable coordinate system.
+"""Track lesions across time using the cancer organ as a stable coordinate system.
 
 Each exam keeps its own lesion mask. Every component is numbered, whichever organ
-it sits in. A follow-up is warped onto the previous exam's organs, then compared
-with that exam's lesions. Official ids are reused when the lesion overlaps the
-previous mask or sits near its centroid.
+it sits in. A follow-up is warped onto the previous exam by aligning the organ
+of the cancer, then compared with that exam's lesions. Official ids are reused
+when the lesion overlaps the previous mask or sits near its centroid.
 """
 
 from __future__ import annotations
@@ -366,11 +366,11 @@ class SimpleItkAnatomyRegistrar:
         self.organ = ""
 
     def warp_labels(self, fixed: Exam, moving: Exam, labels: np.ndarray) -> np.ndarray:
-        fixed_anatomy = _anatomy_image(fixed, self.liver_labels)
-        moving_anatomy = _anatomy_image(moving, self.liver_labels)
+        fixed_anatomy = _anatomy_image(fixed, self.liver_labels, self.organ)
+        moving_anatomy = _anatomy_image(moving, self.liver_labels, self.organ)
         initial = _initial_affine(fixed_anatomy, moving_anatomy, fixed, moving, self.organ, self.liver_labels)
         affine = _optimize_affine(fixed_anatomy, moving_anatomy, initial, self.affine_iterations)
-        anatomy = _sitk_image(_organ_mask(fixed.organs).astype(np.uint8), fixed)
+        anatomy = _sitk_image(_registration_mask(fixed, self.organ, self.liver_labels).astype(np.uint8), fixed)
         transform = _add_demons(fixed_anatomy, moving_anatomy, affine, self.demons_iterations, anatomy)
         self._last = (fixed, moving, fixed_anatomy, transform)
         return _resample_nearest(fixed, moving, labels, fixed_anatomy, transform)
@@ -398,9 +398,9 @@ class AntsAnatomyRegistrar:
                 "antspyx n’est pas installé. Installe-le avec pip install antspyx, ou laisse le recalage SimpleITK."
             ) from error
         placed = _place_on_organ(moving, fixed, self.organ, self.liver_labels)
-        fixed_anatomy = _ants_image(ants, _anatomy_array(fixed, self.liver_labels), fixed)
-        moving_anatomy = _ants_image(ants, _anatomy_array(moving, self.liver_labels), placed)
-        anatomy = _ants_image(ants, _organ_mask(fixed.organs).astype(np.uint8), fixed)
+        fixed_anatomy = _ants_image(ants, _anatomy_array(fixed, self.liver_labels, self.organ), fixed)
+        moving_anatomy = _ants_image(ants, _anatomy_array(moving, self.liver_labels, self.organ), placed)
+        anatomy = _ants_image(ants, _registration_mask(fixed, self.organ, self.liver_labels).astype(np.uint8), fixed)
         registration = ants.registration(fixed_anatomy, moving_anatomy, type_of_transform="SyNRA", mask=anatomy, verbose=False)
         self._last = (fixed, moving, ants, fixed_anatomy, registration["fwdtransforms"], placed.origin_mm)
         return _resample_ants(saved=self._last, labels=labels)
@@ -807,19 +807,27 @@ def _organ_mask(organs: np.ndarray) -> np.ndarray:
     return np.asarray(organs) > 0
 
 
-def _anatomy_array(exam: Exam, liver_labels: tuple[int, ...]) -> np.ndarray:
-    del liver_labels
-    anatomy = _organ_mask(exam.organs)
-    if not anatomy.any():
+def _registration_mask(exam: Exam, organ: str, liver_labels: tuple[int, ...]) -> np.ndarray:
+    """The cancer organ when this follow-up names one. Otherwise every segmented organ."""
+    focused = _cancer_organ_mask(exam, organ, liver_labels)
+    if focused is not None:
+        return focused
+    return _organ_mask(exam.organs)
+
+
+def _anatomy_array(exam: Exam, liver_labels: tuple[int, ...], organ: str = "") -> np.ndarray:
+    mask = _registration_mask(exam, organ, liver_labels)
+    if not mask.any():
         raise LesionTrackingError(f"{exam.time_id} : aucun organe segmenté. Le recalage a besoin d’un masque d’organes.")
-    volume = anatomy.astype(np.float32)
+    volume = mask.astype(np.float32)
     if exam.vessels is not None:
-        volume[np.asarray(exam.vessels) > 0] = 2.0
+        vessels = np.asarray(exam.vessels) > 0
+        volume[vessels & mask] = 2.0
     return volume
 
 
-def _anatomy_image(exam: Exam, liver_labels: tuple[int, ...]):
-    return _sitk_image(_anatomy_array(exam, liver_labels), exam)
+def _anatomy_image(exam: Exam, liver_labels: tuple[int, ...], organ: str = ""):
+    return _sitk_image(_anatomy_array(exam, liver_labels, organ), exam)
 
 
 def _cancer_organ_mask(exam: Exam, organ: str, liver_labels: tuple[int, ...]) -> np.ndarray | None:

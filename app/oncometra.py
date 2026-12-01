@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -779,8 +780,14 @@ def open_local_exam(project_id: str, req: LocalExam, user=Depends(current_user))
         if (case.source or {}).get("tumor_from_seg"):
             _seed_tumor_overlay(db, assignment.study_id, image_directory(case) / "reference.nii.gz", account)
         audit(db, account, "local_exam_opened", assignment.study_id, {"patient": req.patient_id, "timepoint": req.timepoint_id})
+        study_id = assignment.study_id
         db.commit()
-        return {"study_id": assignment.study_id, **position}
+    from app.services.exam_autoseg import place_available_masks
+    try:
+        place_available_masks(case_id, study_id)
+    except Exception:
+        logging.getLogger(__name__).exception("Le masque déjà calculé n’a pas pu être posé sur %s", case_id)
+    return {"study_id": study_id, **position}
 
 
 @app.post("/api/projects/{project_id}/ai-segmentation", status_code=202)

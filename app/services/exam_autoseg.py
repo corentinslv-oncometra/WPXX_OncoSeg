@@ -454,8 +454,20 @@ def _detect_worker(case_id: str, study_id: str, run_id: int, device: str) -> Non
                 _active_case = None
 
 
-def execute_case(case_id: str, study_id: str, runner=None, report=None, device: str | None = None) -> dict:
-    """Segment one exam. An existing organ file is reused instead of running twice."""
+def place_available_masks(case_id: str, study_id: str) -> None:
+    """Put an already computed mask on this exam. A click never starts a segmentation."""
+    folder = DATA_ROOT / "workspace" / "cases" / case_id
+    if (folder / "organ_labels.nii.gz").is_file() and (folder / "organs.json").is_file():
+        return
+    execute_case(case_id, study_id, device="cpu", reuse_only=True, report=lambda _case, **_fields: None)
+
+
+def execute_case(case_id: str, study_id: str, runner=None, report=None, device: str | None = None, reuse_only: bool = False) -> dict:
+    """Segment one exam. An existing organ file is reused instead of running twice.
+
+    reuse_only copies a mask that is already on this exam's grid. A missing or
+    foreign mask stays where it is, and no segmentation is started.
+    """
     from app.db import SessionLocal
     from app.oncometra_models import WorkspaceCase, WorkspaceProject
 
@@ -472,12 +484,18 @@ def execute_case(case_id: str, study_id: str, runner=None, report=None, device: 
     image_path = folder / "image.nii.gz"
     if not image_path.is_file():
         raise RuntimeError("Le volume de cet examen est introuvable.")
-    image = sitk.ReadImage(str(image_path))
     uid = str(source.get("series_instance_uid") or case_id)
     stored = series_result_dir(uid)
     stored.mkdir(parents=True, exist_ok=True)
-    discard_foreign_mask(image_path, stored / "organs.nii.gz")
-    discard_foreign_mask(image_path, stored / "lesions.nii.gz")
+    organs_path = stored / "organs.nii.gz"
+    if reuse_only and not organs_path.is_file():
+        return {"detail": "Aucun masque enregistré pour cet examen.", "seeded": False, "dice": None}
+    image = sitk.ReadImage(str(image_path))
+    if reuse_only and not mask_matches_image(image, sitk.ReadImage(str(organs_path))):
+        return {"detail": "Aucun masque enregistré pour cet examen.", "seeded": False, "dice": None}
+    if not reuse_only:
+        discard_foreign_mask(image_path, organs_path)
+        discard_foreign_mask(image_path, stored / "lesions.nii.gz")
     _retire_fast_organs(stored)
     chosen = lesion_task_for_cancer(cancer)
     has_lesions = chosen is not None
@@ -517,7 +535,6 @@ def execute_case(case_id: str, study_id: str, runner=None, report=None, device: 
             report=lambda detail: emit(remote_percent(detail), detail),
             stop=_cancel_events.get(case_id),
         )
-    organs_path = stored / "organs.nii.gz"
     if organs_path.is_file():
         emit(organ_high, "Organes déjà calculés.")
     elif remote:
@@ -546,8 +563,13 @@ def execute_case(case_id: str, study_id: str, runner=None, report=None, device: 
     else:
         tumor_task, needles = chosen
         lesions_path = stored / "lesions.nii.gz"
-        if lesions_path.is_file():
+        lesions_fit = lesions_path.is_file() and (
+            not reuse_only or mask_matches_image(image, sitk.ReadImage(str(lesions_path)))
+        )
+        if lesions_fit:
             emit(lesion_high, "Lésions déjà calculées.")
+        elif reuse_only:
+            lesions_path = None
         elif remote:
             raise RuntimeError("Le GPU Kaggle n’a pas renvoyé le masque des lésions.")
         else:

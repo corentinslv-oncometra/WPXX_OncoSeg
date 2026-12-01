@@ -185,12 +185,13 @@ def ensure_remote_masks(image: Path, uid: str, lesion_task: str | None, dest: Pa
             _write_json(kernel / "kernel-metadata.json", metadata)
             tell("Démarrage du notebook GPU…")
             kernel_ref = f"{username}/{KERNEL_SLUG}"
-            _push_kernel(api, kernel, kernel_ref, source, stop)
-            _wait_kernel(api, kernel_ref, tell, stop)
+            version = _push_kernel(api, kernel, kernel_ref, source, stop)
+            session = f"{kernel_ref}/{version}"
+            _wait_kernel(api, session, tell, stop)
             _raise_if_stopped(stop)
             tell("Récupération des masques…")
             download.mkdir(parents=True, exist_ok=True)
-            api.kernels_output(kernel_ref, str(download), force=True, quiet=True)
+            api.kernels_output(session, str(download), force=True, quiet=True)
             place_outputs(download, uid, dest, need_organs=need_organs, need_lesions=need_lesions)
         except RuntimeError:
             raise
@@ -237,16 +238,17 @@ def ensure_remote_batch(exams: list[dict], report=None) -> None:
             _write_json(kernel / "kernel-metadata.json", metadata)
             tell("Démarrage du notebook GPU…")
             kernel_ref = f"{username}/{KERNEL_SLUG}"
-            _push_kernel(api, kernel, kernel_ref, source)
+            version = _push_kernel(api, kernel, kernel_ref, source)
+            session = f"{kernel_ref}/{version}"
             kernel_error = ""
             try:
-                _wait_kernel(api, kernel_ref, tell)
+                _wait_kernel(api, session, tell)
             except RuntimeError as error:
                 kernel_error = str(error)
             tell("Récupération des masques…")
             download.mkdir(parents=True, exist_ok=True)
             try:
-                api.kernels_output(kernel_ref, str(download), force=True, quiet=True)
+                api.kernels_output(session, str(download), force=True, quiet=True)
             except Exception as error:
                 if kernel_error:
                     raise RuntimeError(kernel_error) from error
@@ -297,7 +299,8 @@ def _publish_dataset(api, folder: Path, ref: str, stop=None) -> None:
                                        convert_to_csv=False, delete_old_versions=False)
         else:
             raise
-    _wait_dataset(api, ref, stop)
+    expected = {path.name for path in folder.iterdir() if path.is_file() and path.name != "dataset-metadata.json"}
+    _wait_dataset(api, ref, expected, stop)
 
 
 def _dataset_exists(api, ref: str) -> bool:
@@ -315,14 +318,15 @@ def _dataset_exists(api, ref: str) -> bool:
         raise
 
 
-def _wait_dataset(api, ref: str, stop=None) -> None:
+def _wait_dataset(api, ref: str, expected: set[str], stop=None) -> None:
+    """Wait until this upload, not the previous one, is the dataset Kaggle will mount."""
     deadline = time.time() + 30 * 60
     while True:
         _raise_if_stopped(stop)
         status = str(api.dataset_status(ref)).lower()
         if "error" in status or "fail" in status:
             raise RuntimeError(f"Kaggle n’a pas accepté le volume ({_redact(status)}).")
-        if "ready" in status and _dataset_has_job(api, ref):
+        if "ready" in status and _dataset_has_files(api, ref, expected):
             return
         if time.time() > deadline:
             raise RuntimeError("Kaggle n’a pas fini de préparer le volume.")
@@ -337,16 +341,37 @@ def _dataset_version(api, ref: str) -> str:
     return str(number)
 
 
-def _dataset_has_job(api, ref: str) -> bool:
+def _dataset_has_files(api, ref: str, expected: set[str]) -> bool:
+    """The previous dataset also contains a job.json. The new volumes have to be listed."""
     try:
-        listing = api.dataset_list_files(ref)
+        present = _dataset_file_names(api, ref)
     except Exception:
         return False
-    files = getattr(listing, "files", None) or []
-    return any(getattr(item, "name", "") == "job.json" for item in files)
+    return _names_cover(present, expected)
 
 
-def _push_kernel(api, folder: Path, kernel_ref: str, dataset_ref: str, stop=None) -> None:
+def _dataset_file_names(api, ref: str) -> set[str]:
+    """Every file name. The listing returns twenty names unless a larger page is requested."""
+    present: set[str] = set()
+    token = None
+    while True:
+        listing = api.dataset_list_files(ref, page_token=token, page_size=100)
+        present.update(str(getattr(item, "name", "") or "") for item in (getattr(listing, "files", None) or []))
+        token = getattr(listing, "next_page_token", None) or getattr(listing, "nextPageToken", None)
+        if not token:
+            return present
+
+
+def _names_cover(present: set[str], expected: set[str]) -> bool:
+    """Kaggle lists a gzipped NIfTI under the name it has after decompression."""
+    for name in expected:
+        if name in present or (name.endswith(".gz") and name[:-3] in present):
+            continue
+        return False
+    return True
+
+
+def _push_kernel(api, folder: Path, kernel_ref: str, dataset_ref: str, stop=None) -> int:
     """Save, prove the new version kept the dataset, then start that notebook.
 
     A push made the instant a new dataset version becomes ready is stored with
@@ -368,8 +393,11 @@ def _push_kernel(api, folder: Path, kernel_ref: str, dataset_ref: str, stop=None
             if invalid:
                 last = ", ".join(invalid)
             elif _version_has_dataset(api, kernel_ref, running, dataset_ref):
-                _remember_session(getattr(running, "version_number", None) or getattr(running, "versionNumber", None))
-                return
+                number = getattr(running, "version_number", None) or getattr(running, "versionNumber", None)
+                _remember_session(number)
+                if number:
+                    return int(number)
+                last = "version absente"
             else:
                 last = "source absente au démarrage"
         if attempt < 3:
@@ -402,15 +430,28 @@ def _saved_dataset_sources(api, ref: str) -> list[str]:
 
 
 def _wait_kernel(api, ref: str, tell, stop=None) -> None:
+    """Wait until the session started by the latest push finishes.
+
+    The status call reports the kernel, not one version. A previous session can
+    still read as finished just after the push. That result is ignored until
+    this session has been seen queued or running.
+    """
     deadline = time.time() + _kernel_timeout()
+    seen_active = False
     while True:
         _raise_if_stopped(stop)
         state, detail = _kernel_state(api.kernels_status(ref))
-        tell(f"GPU Kaggle : {detail or state}")
-        if state == "complete":
+        if state == "running":
+            seen_active = True
+        if seen_active and state == "complete":
+            tell(f"GPU Kaggle : {detail or state}")
             return
-        if state == "error":
+        if seen_active and state == "error":
             raise RuntimeError(_kernel_failure(api, ref, detail))
+        if state == "complete":
+            tell("GPU Kaggle : attente du nouveau notebook…")
+        else:
+            tell(f"GPU Kaggle : {detail or state}")
         if time.time() > deadline:
             raise RuntimeError("Le notebook GPU a dépassé le temps prévu.")
         _pause(stop, 20)
