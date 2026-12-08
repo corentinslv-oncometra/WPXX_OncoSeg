@@ -410,12 +410,6 @@ def build_router(current_user, require_admin, require_project, audit):
                 db.flush()
                 db.add(ProjectDataset(project_id=project.id, dataset_id=dataset.id))
                 audit(db, user, "dataset_opened_as_cohort", project.id, {"dataset_id": dataset.id})
-            for account in db.scalars(select(WorkspaceUser)):
-                if account.role == "admin":
-                    continue
-                previous = list(account.projects or [])
-                if project.id not in previous:
-                    db.execute(update(WorkspaceUser).where(WorkspaceUser.id == account.id).values(projects=previous + [project.id]))
             case_count = db.scalar(select(func.count()).select_from(WorkspaceCase).where(WorkspaceCase.project_id == project.id)) or 0
             gaps = []
             if dataset.commercial_use != "permitted":

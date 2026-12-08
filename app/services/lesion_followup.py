@@ -122,7 +122,13 @@ def _worker(token: str, exams: list[Exam], skipped: list[str], omitted: list[str
         _touch(token, percent=percent, detail=detail)
 
     try:
-        result = track(exams, report=report, organ=organ)
+        from app.services.registration_choice import BestOrganRegistrar
+
+        registrar = BestOrganRegistrar(
+            work_root=_tracking_dir(token) / "registration-choice",
+            report=lambda detail: report(0, detail),
+        )
+        result = track(exams, report=report, organ=organ, registrar=registrar)
         report(96, "Écriture du suivi…")
         with _lock:
             if (_jobs.get(token) or {}).get("state") == "running":
@@ -292,6 +298,14 @@ _BROAD_TORSO = re.compile(r"(^|[^A-Z])(WB|CAP)([^A-Z]|$)|WHOLE BODY|WHOLEBODY|CH
 _LUNG_FIELD = re.compile(r"CHEST|THORAX|LUNG|PULMON")
 _LIVER_FIELD = re.compile(r"LIVER|HEPAT|ABDOMEN|(^|[^A-Z])ABD([^A-Z]|$)")
 _OUTSIDE_LIVER = re.compile(r"CHEST|THORAX|LUNG|PULMON|HEAD|BRAIN|PELVIS")
+
+
+def chosen_cases(cases: list, cancer: str = "") -> dict[str, object]:
+    """Series the follow-up keeps, keyed by the time label stored in tracking.json."""
+    ordered = sorted(cases, key=_sort_key)
+    chosen, _omitted = select_followup_cases(ordered, cancer)
+    used: dict[str, int] = {}
+    return {_unique_label(_time_label(case), used): case for case in chosen}
 
 
 def select_followup_cases(cases: list, cancer: str = "") -> tuple[list, list[str]]:

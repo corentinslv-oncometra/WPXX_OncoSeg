@@ -129,15 +129,19 @@ class OrganAgreement:
     organ: str
     dice: float | None
     hd95_mm: float | None
+    method: str = ""
 
     def as_dict(self) -> dict:
-        return {
+        payload = {
             "time_id": self.time_id,
             "fixed_time_id": self.fixed_time_id,
             "organ": self.organ,
             "dice": None if self.dice is None else round(float(self.dice), 2),
             "hd95_mm": None if self.hd95_mm is None else round(float(self.hd95_mm), 1),
         }
+        if self.method:
+            payload["method"] = self.method
+        return payload
 
 
 @dataclass(frozen=True)
@@ -748,7 +752,11 @@ def _agreement_after_warp(exam: Exam, fixed: Exam, registrar, organ: str) -> Org
     except Exception:
         logger.exception("Organ overlap was not measured for %s", exam.time_id)
         return None
-    return organ_agreement(exam.time_id, fixed.time_id, fixed.organs, warped, fixed.spacing_mm, organ)
+    agreement = organ_agreement(exam.time_id, fixed.time_id, fixed.organs, warped, fixed.spacing_mm, organ)
+    method = str(getattr(registrar, "chosen_method", "") or "")
+    if agreement is not None and method:
+        agreement = replace(agreement, method=method)
+    return agreement
 
 
 def _target_mask(organs: np.ndarray, kind: str) -> np.ndarray:
@@ -1015,6 +1023,9 @@ def _find(catalog: list[_Tracked], lesion_id: int) -> _Tracked:
 
 
 def _backend_name(registrar: AnatomyRegistrar) -> str:
+    named = getattr(registrar, "backend_name", "")
+    if named:
+        return str(named)
     if isinstance(registrar, SimpleItkAnatomyRegistrar):
         return "sitk"
     if isinstance(registrar, AntsAnatomyRegistrar):

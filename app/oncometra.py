@@ -899,9 +899,13 @@ def study_longitudinal(study_id: UUID, user=Depends(current_user)):
         _, case = get_assignment(db, study_id, user)
         case_id = case.id
     try:
-        return longitudinal_bundle(case_id, user.id)
+        bundle = longitudinal_bundle(case_id, user.id)
     except LongitudinalError as error:
         raise HTTPException(404, str(error)) from error
+    if user.role != "admin":
+        from app.services.longitudinal import without_registration_scores
+        without_registration_scores(bundle)
+    return bundle
 
 
 @app.get("/api/studies/{study_id}/longitudinal/labels")
@@ -1119,9 +1123,7 @@ def add_user(req: NewUser, user=Depends(current_user)):
     with SessionLocal() as db:
         if db.scalar(select(WorkspaceUser).where(WorkspaceUser.username == req.username)):
             raise HTTPException(409, "Username already exists")
-        project_ids = PROJECT_IDS if req.projects is None else list(dict.fromkeys(req.projects))
-        if req.projects is None:
-            project_ids = list(dict.fromkeys([*project_ids, *db.scalars(select(ProjectDataset.project_id).distinct())]))
+        project_ids = list(dict.fromkeys(PROJECT_IDS if req.projects is None else req.projects))
         if any(not db.get(WorkspaceProject, project_id) for project_id in project_ids):
             raise HTTPException(422, "Unknown project")
         created = WorkspaceUser(username=req.username, name=req.name, password_hash=password_hash(req.password), role=req.role, projects=project_ids)

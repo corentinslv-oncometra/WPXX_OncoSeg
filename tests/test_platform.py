@@ -400,6 +400,26 @@ def test_dicom_import_checks_manifest_identity_and_preserves_source(clients, tmp
                 assert (image_directory(case) / 'original-dicom.zip').exists()
 
 
+def test_a_radiologist_is_created_with_only_the_chosen_cohort(clients):
+    admin, _reader, _reviewer = clients
+    opened = admin.post('/api/catalog', json=dataset_request(
+        external_id='ONE-COHORT', name='One cohort', commercial_use='permitted', access='direct')).json()
+    project_id = admin.post(f'/api/catalog/{opened["id"]}/use').json()['project_id']
+    created = admin.post('/api/users', json={
+        'username': 'radiologue', 'name': 'Radiologue', 'role': 'reviewer',
+        'password': 'test-reader-password-1234', 'projects': [project_id],
+    })
+    assert created.status_code == 201, created.text
+    assert created.json()['projects'] == [project_id]
+    broad = admin.post('/api/users', json={
+        'username': 'radiologue2', 'name': 'Radiologue deux', 'role': 'reviewer',
+        'password': 'test-reader-password-1234',
+    })
+    assert broad.status_code == 201, broad.text
+    assert project_id not in broad.json()['projects']
+    assert 'lung-ct' in broad.json()['projects']
+
+
 def test_eligible_catalog_opens_one_cohort_and_reports_gaps(clients):
     admin, reader, _reviewer = clients
     hidden = add_dataset(admin)
@@ -413,6 +433,7 @@ def test_eligible_catalog_opens_one_cohort_and_reports_gaps(clients):
     stacked = [item['id'] for item in admin.get('/api/catalog?commercial_use=permitted&access=direct&registry=Test').json()['items']]
     assert opened['id'] in stacked and gated['id'] not in stacked and hidden['id'] not in stacked
     assert admin.get('/api/catalog?commercial_use=unknown&masks=unknown&q=Synthetic').json()['total'] >= 1
+    assert reader.get('/api/catalog').status_code == 403
     assert reader.post(f'/api/catalog/{opened["id"]}/use').status_code == 403
     first = admin.post(f'/api/catalog/{opened["id"]}/use')
     assert first.status_code == 201, first.text
@@ -425,6 +446,10 @@ def test_eligible_catalog_opens_one_cohort_and_reports_gaps(clients):
     unclear = admin.post(f'/api/catalog/{hidden["id"]}/use')
     assert unclear.status_code == 201
     assert 'licence non tranchée' in unclear.json()['gaps']
+    visible = reader.get('/api/workspace').json()['projects']
+    assert body['project_id'] not in [item['id'] for item in visible]
+    reader_id = reader.get('/api/auth/me').json()['id']
+    assert admin.put(f'/api/projects/{body["project_id"]}/members/{reader_id}', json={'enabled': True}).status_code == 200
     visible = reader.get('/api/workspace').json()['projects']
     cohort = next(item for item in visible if item['id'] == body['project_id'])
     assert cohort['dataset']['commercial_use'] == 'permitted'

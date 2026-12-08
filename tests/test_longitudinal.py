@@ -8,8 +8,14 @@ import SimpleITK as sitk
 from app.services.lesion_followup import _rank_from_enhancement, followup_lesion_labels, select_followup_cases
 from app.services.longitudinal import (
     NumberSwapRequired, _missing_registration, commit_number_change, evolution_rows, lesion_centers,
-    native_z_mm, registered_shift, slice_for_registered_z,
+    native_z_mm, registered_shift, slice_for_registered_z, without_registration_scores,
 )
+
+
+def test_registration_scores_are_removed_for_a_reader_bundle():
+    bundle = {"dates": [{"alignment": {"organ": "liver", "dice": 0.98, "hd95_mm": 0.6, "method": "unigradicon"}}]}
+    without_registration_scores(bundle)
+    assert bundle["dates"][0]["alignment"] == {"organ": "liver"}
 
 
 def test_a_registered_shift_maps_each_date_onto_the_same_z():

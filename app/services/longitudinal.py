@@ -124,6 +124,17 @@ def _measure(record: dict | None) -> dict | None:
     }
 
 
+def without_registration_scores(bundle: dict) -> dict:
+    """Drop Dice and HD95. Those scores stay in tracking.json for the administrator."""
+    for date in bundle.get("dates") or []:
+        alignment = date.get("alignment")
+        if isinstance(alignment, dict):
+            date["alignment"] = {
+                key: value for key, value in alignment.items() if key not in {"dice", "hd95_mm", "method"}
+            }
+    return bundle
+
+
 def longitudinal_bundle(case_id: str, user_id: str) -> dict:
     """Dates, lesion centres and the evolution table for the viewer."""
     folder = tracking_folder(case_id)
