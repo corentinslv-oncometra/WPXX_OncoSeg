@@ -1034,3 +1034,89 @@ def test_follow_numbers_one_liver_lesion_across_dates_and_skips_a_bare_exam(clie
     saved = admin.get(f"/api/studies/{assigned(admin, first)}/lesion-tracking").json()
     assert saved["baseline"] == "1999-04-30"
     assert saved["stored"] is True
+
+
+def _annotation_mask(client, study, revision_id):
+    payload = client.get(f"/api/lung/studies/{study}/mask", params={"revision_id": revision_id}).content
+    if payload[:2] == b"\x1f\x8b":
+        payload = gzip.decompress(payload)
+    return np.frombuffer(payload, dtype=np.uint8).reshape(24, 24, 24).copy()
+
+
+def test_ai_lesion_matches_for_every_role_and_only_a_brush_lesion_can_be_deleted(clients):
+    admin, reader, _ = clients
+    case = fixture_case()
+    image = sitk.ReadImage(str(image_directory(case) / "image.nii.gz"))
+    labels = np.zeros((24, 24, 24), np.uint16)
+    labels[0, :, :] = 5
+    labels[1, 1, :4] = 65000
+    volume = sitk.GetImageFromArray(labels)
+    volume.CopyInformation(image)
+    sitk.WriteImage(volume, str(image_directory(case) / "organ_labels.nii.gz"), True)
+    (image_directory(case) / "organs.json").write_text(json.dumps({
+        "legend": [
+            {"id": 5, "name": "liver", "label": "liver"},
+            {"id": 65000, "name": "lesion", "label": "AI lesion detection", "color": [0, 188, 255]},
+        ]
+    }), encoding="utf-8")
+    with SessionLocal() as db:
+        stored = db.get(WorkspaceCase, case.id)
+        source = dict(stored.source or {})
+        source["tumor_from_seg"] = True
+        stored.source = source
+        db.commit()
+    admin_study = assigned(admin, case)
+    reader_study = assigned(reader, case)
+
+    def opened(client, study):
+        response = client.get(f"/api/lung/studies/{study}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    admin_state = opened(admin, admin_study)
+    reader_state = opened(reader, reader_study)
+    assert opened(admin, admin_study)["version"] == admin_state["version"]
+    assert opened(reader, reader_study)["version"] == reader_state["version"]
+
+    def region(client, study, state, name):
+        label = next(item["label"] for item in state["nodules"] if item["name"] == name)
+        return _annotation_mask(client, study, state["revision_id"]) == label
+
+    assert np.array_equal(
+        region(admin, admin_study, admin_state, "AI lesion detection"),
+        region(reader, reader_study, reader_state, "AI lesion detection"),
+    )
+    assert int(region(reader, reader_study, reader_state, "AI lesion detection").sum()) == 4
+    assert np.array_equal(
+        region(admin, admin_study, admin_state, "Tumeur"),
+        region(reader, reader_study, reader_state, "Tumeur"),
+    )
+    base = f"/api/lung/studies/{reader_study}"
+    ai_label = next(item["label"] for item in reader_state["nodules"] if item["name"] == "AI lesion detection")
+    tumor_label = next(item["label"] for item in reader_state["nodules"] if item["name"] == "Tumeur")
+    version = reader_state["version"]
+    for label in (ai_label, tumor_label):
+        assert reader.post(f"{base}/delete-mask", json={"version": version, "nodule_label": label}).status_code == 409
+        assert reader.post(f"{base}/clear", json={"version": version, "nodule_label": label}).status_code == 409
+        assert reader.post(f"{base}/strokes", json={
+            "version": version, "nodule_label": label, "plane": "axial", "slice_index": 2,
+            "points": [[2, 2], [3, 3]], "radius_mm": 2, "erase": True,
+        }).status_code == 409
+    assert admin.post(f"/api/lung/studies/{admin_study}/delete-mask", json={
+        "version": admin_state["version"], "nodule_label": next(item["label"] for item in admin_state["nodules"] if item["name"] == "AI lesion detection"),
+    }).status_code == 409
+    added = reader.post(f"{base}/nodules", json={"version": version})
+    assert added.status_code == 200, added.text
+    added_body = added.json()
+    brush = next(item for item in added_body["nodules"] if item.get("origin") == "brush")
+    painted = reader.post(f"{base}/strokes", json={
+        "version": added_body["version"], "nodule_label": brush["label"], "plane": "axial", "slice_index": 12,
+        "points": [[12, 12], [14, 13]], "radius_mm": 2,
+    })
+    assert painted.status_code == 200, painted.text
+    deleted = reader.post(f"{base}/delete-mask", json={"version": painted.json()["version"], "nodule_label": brush["label"]})
+    assert deleted.status_code == 200, deleted.text
+    remaining = {item["name"] for item in deleted.json()["nodules"]}
+    assert remaining == {"AI lesion detection", "Tumeur"}
+    kept = _annotation_mask(reader, reader_study, deleted.json()["revision_id"])
+    assert int((kept == ai_label).sum()) == 4

@@ -17,6 +17,23 @@ def new_nodule(label):
             "voxel_count": 0, "volume_ml": 0., "centroid_xyz": None, "extent_xyz": None}
 
 
+def lesion_kind(nodule) -> str:
+    """ai and reference lesions are shared; only a brush lesion belongs to the reader."""
+    origin = nodule.get("origin")
+    if origin in {"ai", "reference", "brush"}:
+        return origin
+    name = (nodule.get("name") or "").strip().lower()
+    if name == "ai lesion detection":
+        return "ai"
+    if name in {"tumeur", "tumor"}:
+        return "reference"
+    return "brush"
+
+
+def brush_drawn(nodule) -> bool:
+    return lesion_kind(nodule) == "brush"
+
+
 def summarize_nodules(mask, nodules, spacing):
     """Slice-wise accumulation avoids allocating full-volume int64 coordinate arrays."""
     counts = np.zeros(256, dtype=np.int64)

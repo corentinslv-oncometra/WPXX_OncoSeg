@@ -232,6 +232,7 @@ def _seed_tumor_overlay(db, study_id, reference: Path, user):
     nodule = new_nodule(label)
     nodule["name"] = "Tumeur"
     nodule["color"] = [220, 38, 38]
+    nodule["origin"] = "reference"
     painted = segment & ((mask == 0) | (mask == label))
     if int(painted.sum()):
         mask[painted] = np.uint8(label)

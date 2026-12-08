@@ -285,6 +285,23 @@ function isRecordedTumor(nodule) {
   const color = nodule.color || [];
   return name === "tumeur" || name === "tumor" || (color[0] === 220 && color[1] === 38 && color[2] === 38);
 }
+function lesionKind(nodule) {
+  if (!nodule) return "";
+  if (nodule.origin === "ai" || nodule.origin === "reference" || nodule.origin === "brush") return nodule.origin;
+  const name = (nodule.name || "").trim().toLowerCase();
+  if (name === "ai lesion detection") return "ai";
+  if (name === "tumeur" || name === "tumor") return "reference";
+  return "brush";
+}
+function brushNodules() {
+  return (state.meta?.nodules || []).filter((nodule) => lesionKind(nodule) === "brush");
+}
+function brushLabelForEdit() {
+  const drawn = brushNodules();
+  const selected = drawn.find((nodule) => nodule.label === state.selectedNodule);
+  if (selected) return selected.label;
+  return drawn.length ? drawn[drawn.length - 1].label : null;
+}
 function updateCompareHint() {
   const hint = $("compare-hint");
   if (!hint) return;
@@ -741,9 +758,11 @@ function pixel(view, event, clamp = false) {
   return [t.signX < 0 ? t.width - 1 - u : u, t.signY < 0 ? t.height - 1 - v : v];
 }
 function setTool(tool) {
-  if (!activeNodule() && ["box", "brush", "erase"].includes(tool)) return notify("Add a nodule before annotating.");
   if (state.meta?.confirmation && ["box", "brush", "erase"].includes(tool)) return notify("Reopen the completed or approved case before editing.");
-  if (["box", "brush", "erase"].includes(tool) && state.hiddenNodules.delete(state.selectedNodule)) {state.displayVersion++; renderNodules();}
+  if (tool === "box" && lesionKind(activeNodule()) !== "brush") return notify("Sélectionnez une lésion dessinée au pinceau.");
+  if (tool === "erase" && brushLabelForEdit() == null) return notify("Il n'y a pas de lésion dessinée à effacer.");
+  const shown = tool === "brush" || tool === "erase" ? brushLabelForEdit() : state.selectedNodule;
+  if (shown != null && state.hiddenNodules.delete(shown)) {state.displayVersion++; renderNodules();}
   state.tool = tool; state.brushHover = null;
   document.querySelectorAll("[data-tool]").forEach((el) => {el.classList.toggle("active", el.dataset.tool === tool); el.setAttribute("aria-pressed", el.dataset.tool === tool);});
   views.forEach((view) => view.canvas.style.cursor = tool === "pan" ? "grab" : tool === "zoom" ? "zoom-in" : "crosshair");
@@ -822,13 +841,23 @@ for (const view of views) {
       Math.hypot(event.clientX - previousClick.x, event.clientY - previousClick.y) < 5)) {cancelPendingPoint(); cancelOrganHold(); return;}
     if (!state.volume || state.busy || state.loading || event.button !== 0) return;
     if (state.meta?.confirmation && ["box", "brush", "erase"].includes(state.tool)) return notify("Reopen the case before editing.");
-    if (!activeNodule() && ["box", "brush", "erase"].includes(state.tool)) return;
+    if (state.tool === "box" && lesionKind(activeNodule()) !== "brush") return notify("Sélectionnez une lésion dessinée au pinceau.");
+    if (state.tool === "erase" && brushLabelForEdit() == null) return notify("Il n'y a pas de lésion dessinée à effacer.");
+    let noduleLabel = state.selectedNodule;
+    if (state.tool === "brush" || state.tool === "erase") {
+      noduleLabel = brushLabelForEdit();
+      if (noduleLabel != null && noduleLabel !== state.selectedNodule) {
+        state.selectedNodule = noduleLabel;
+        selectNodule(noduleLabel, false);
+      }
+    }
     if (pendingPoint) task(flushPendingPoint)();
     const point = pixel(view, event, ["pan", "zoom"].includes(state.tool)); if (!point) return;
     if (["brush", "erase"].includes(state.tool) && state.preview) return notify("Choose Use result & edit before painting, or Undo to return to your saved mask.");
+    if (noduleLabel != null && state.hiddenNodules.delete(noduleLabel)) {state.displayVersion++; renderNodules();}
     view.canvas.setPointerCapture(event.pointerId);
     view.drag = {start: point, screen: [event.clientX, event.clientY], pan: [...view.pan], zoom: view.zoom, tool: state.tool,
-      noduleLabel: state.selectedNodule, previousBox: state.box, slice: state.cross[axes(view.plane)[2]]};
+      noduleLabel, previousBox: state.box, slice: state.cross[axes(view.plane)[2]]};
     if (isEditTool()) {view.drag.points = [point]; view.drag.spec = strokeSpec(state.tool, state.editSettings); state.brushHover = {plane: view.plane, center: point3(view.plane, ...point)};}
     if (state.tool === "crosshair") {state.cross = point3(view.plane, ...point.map(Math.round)); armOrganHold(view, point, event);}
     if (state.tool === "box") state.box = {plane: view.plane, frame_index: view.drag.slice, box_xyxy: [...point, ...point]};
@@ -868,9 +897,7 @@ for (const view of views) {
         // Defer point-only edits so a double-click focuses the view without painting a dot.
         pointTimer = setTimeout(task(flushPendingPoint), 600);
       } else {
-        liveStroke = drag;
-        requestRender();
-        try {await pointSave; await mutate(`${base()}/strokes`, payload);} finally {liveStroke = null; requestRender();}
+        try {await pointSave; await paintDrawnStroke(payload, drag);} finally {liveStroke = null; requestRender();}
       }
     }
     if (drag.tool === 'crosshair') {
@@ -886,11 +913,24 @@ for (const view of views) {
 }
 
 function cancelPendingPoint() {clearTimeout(pointTimer); pendingPoint = null; updateControls(); requestRender();}
+async function paintDrawnStroke(payload, preview) {
+  let body = payload;
+  if (body.nodule_label == null) {
+    const created = await mutate(`${base()}/nodules`, {});
+    if (!created?.nodule_label) return false;
+    body = {...payload, nodule_label: created.nodule_label};
+    state.selectedNodule = created.nodule_label;
+    reconcileNodules();
+    notify(`N${created.nodule_label} ajoutée. Le trait est enregistré sur cette lésion.`);
+  }
+  if (preview) {liveStroke = preview; requestRender();}
+  return mutate(`${base()}/strokes`, body);
+}
 async function flushPendingPoint() {
   if (!pendingPoint) return pointSave;
   const edit = pendingPoint; cancelPendingPoint();
   const previous = pointSave;
-  const save = (async () => {await previous; await mutate(edit.url, edit.payload);})();
+  const save = (async () => {await previous; await paintDrawnStroke(edit.payload);})();
   pointSave = save;
   try {await save;} finally {if (pointSave === save) pointSave = null; updateControls(); task(() => undoQueue.drain())();}
 }
@@ -940,15 +980,21 @@ function updateControls() {
   const flow = workflow(), {confirmed} = flow;
   const readOnly = state.meta?.permissions?.annotate === false && !confirmed;
   const nodule = activeNodule();
+  const drawn = lesionKind(nodule) === "brush";
+  const anyDrawn = brushNodules().length > 0;
   $("add-nodule").disabled = !ready || confirmed || readOnly || !state.meta?.can_add_nodule;
   $("nodule-select").disabled = !ready;
   $("nodule-select").querySelector('option[value="__new"]')?.toggleAttribute('disabled', $("add-nodule").disabled);
   for (const button of document.querySelectorAll('[data-select-nodule], [data-nodule-visibility]')) button.disabled = !ready;
   $("test-identity").disabled = state.busy || state.loading || !!pendingPoint || !!pointSave || views.some((v) => v.drag);
   updateEditControls(ready);
-  for (const button of document.querySelectorAll("[data-delete-mask]")) button.disabled = !ready || confirmed || readOnly || state.preview || !nodule;
-  $("delete-nodule").textContent = nodule ? `Delete ${nodule.id}` : 'Delete nodule mask';
-  $("delete-mask-note").textContent = confirmed ? "Reopen the case before deleting a nodule." : state.preview ? "Return to the saved mask before deleting it." : "Deletes only the selected nodule. Others are preserved. Undo restores it.";
+  for (const button of document.querySelectorAll("[data-delete-mask]")) button.disabled = !ready || confirmed || readOnly || state.preview || !drawn;
+  $("delete-nodule").textContent = drawn ? `Delete ${nodule.id}` : 'Delete nodule mask';
+  $("delete-mask-note").textContent = confirmed ? "Reopen the case before deleting a nodule."
+    : state.preview ? "Return to the saved mask before deleting it."
+    : lesionKind(nodule) === "ai" ? "La lésion détectée par l’IA ne peut pas être supprimée."
+    : nodule && !drawn ? "Seule une lésion dessinée au pinceau peut être supprimée."
+    : "Supprime uniquement la lésion dessinée au pinceau. La détection IA reste en place.";
   $("confirm-case").hidden = confirmed;
   $("confirm-case").disabled = !ready || !flow.canConfirm;
   $("confirm-case").classList.toggle("primary", flow.canConfirm);
@@ -961,7 +1007,10 @@ function updateControls() {
   if (confirmed && !flow.canUndoReview) $("undo").disabled = true;
   $("workflow-undo").disabled = $("undo").disabled;
   $("workflow-undo").textContent = flow.approved ? "Undo approval" : flow.completed ? "Undo completion" : state.preview ? "Close preview" : "Undo";
-  for (const el of document.querySelectorAll('[data-tool="brush"], [data-tool="erase"], [data-tool="box"]')) el.disabled = confirmed || readOnly || !nodule;
+  for (const el of document.querySelectorAll('[data-tool="brush"], [data-tool="erase"], [data-tool="box"]')) {
+    const tool = el.dataset.tool;
+    el.disabled = confirmed || readOnly || (tool === "erase" && !anyDrawn) || (tool === "box" && !drawn);
+  }
   for (const id of ["zoom-in", "zoom-out"]) $(id).disabled = !ready;
   $("export-mask").disabled = !ready || !confirmed;
   $("export-mask").title = confirmed ? "Download the completed or approved revision" : "Mark the task Completed to export the case";

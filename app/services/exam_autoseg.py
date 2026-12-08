@@ -635,17 +635,78 @@ def execute_case(case_id: str, study_id: str, runner=None, report=None, device: 
 
 AI_LESION_NAME = "AI lesion detection"
 AI_CYAN = [0, 188, 255]
+_ai_column_sync: dict[str, tuple[int, int]] = {}
+_ai_column_lock = threading.Lock()
+
+
+def _ai_nodule(label):
+    from app.services.nodules import new_nodule
+    nodule = new_nodule(label)
+    nodule["name"] = AI_LESION_NAME
+    nodule["color"] = list(AI_CYAN)
+    nodule["origin"] = "ai"
+    return nodule
+
+
+def _paint_ai_lesion(db, head, image, detected) -> str:
+    """Paint the shared detection onto empty voxels. Another lesion is left in place."""
+    from app.lung_api import current_mask, nodules_for, save_revision
+    from app.services.nodules import MAX_NODULE_LABEL
+
+    mask = current_mask(head, image)
+    detected = np.asarray(detected) > 0
+    if mask.shape != detected.shape or not int(detected.sum()):
+        return "skipped"
+    created = False
+    if head.revision_id:
+        nodules = nodules_for(db, head)
+        existing = next((item for item in nodules if item.get("name") == AI_LESION_NAME or item.get("origin") == "ai"), None)
+        if existing:
+            label = int(existing["label"])
+            existing["origin"] = "ai"
+            existing["name"] = AI_LESION_NAME
+            existing["color"] = list(AI_CYAN)
+        else:
+            from app.models import AnnotationRevision
+            revision = db.get(AnnotationRevision, head.revision_id)
+            used = [int(item["label"]) for item in nodules]
+            if revision is not None:
+                used.append(int((revision.details or {}).get("max_nodule_label") or 0))
+            label = max(used, default=0) + 1
+            if label > MAX_NODULE_LABEL:
+                return "skipped"
+            nodules = [*nodules, _ai_nodule(label)]
+            created = True
+    else:
+        label = 1
+        nodules = [_ai_nodule(label)]
+        created = True
+    paintable = detected & ((mask == 0) | (mask == label))
+    current = mask == label
+    if not created and np.array_equal(current, paintable):
+        return "unchanged" if np.array_equal(current, detected) else "partial"
+    if not int(paintable.sum()):
+        return "covered"
+    mask[mask == label] = 0
+    paintable = detected & (mask == 0)
+    if not int(paintable.sum()):
+        return "covered"
+    mask[paintable] = np.uint8(label)
+    save_revision(db, head, image, mask, "ai-lesion",
+                  {"source": AI_LESION_NAME, "nodule_label": label}, nodules, changed_nodule=label)
+    if np.array_equal(paintable, detected):
+        return "added" if created else "updated"
+    return "partial"
 
 
 def _record_ai_lesion(study_id: str, lesion_mask) -> str:
     """Add the detected lesion to the annotation list without replacing another lesion."""
     from fastapi import HTTPException
     from app.db import SessionLocal
-    from app.lung_api import check_editable, current_mask, image_for, nodules_for, save_revision
+    from app.lung_api import check_editable, image_for
     from app.models import AnnotationHead
     from app.oncometra import user_payload
     from app.oncometra_models import WorkspaceAssignment, WorkspaceUser
-    from app.services.nodules import MAX_NODULE_LABEL, new_nodule
 
     with SessionLocal() as db:
         head = db.get(AnnotationHead, study_id)
@@ -658,43 +719,58 @@ def _record_ai_lesion(study_id: str, lesion_mask) -> str:
             image = image_for(str(study_id))
         except HTTPException:
             return "skipped"
-        mask = current_mask(head, image)
-        detected = np.asarray(lesion_mask) > 0
-        if mask.shape != detected.shape or not int(detected.sum()):
-            return "skipped"
-        if head.revision_id:
-            nodules = nodules_for(db, head)
-            existing = next((item for item in nodules if item.get("name") == AI_LESION_NAME), None)
-            if existing:
-                label = int(existing["label"])
-                mask[mask == label] = 0
-            else:
-                from app.models import AnnotationRevision
-                revision = db.get(AnnotationRevision, head.revision_id)
-                used = [int(item["label"]) for item in nodules]
-                if revision is not None:
-                    used.append(int((revision.details or {}).get("max_nodule_label") or 0))
-                label = max(used, default=0) + 1
-                if label > MAX_NODULE_LABEL:
-                    return "skipped"
-                nodule = new_nodule(label)
-                nodule["name"] = AI_LESION_NAME
-                nodule["color"] = list(AI_CYAN)
-                nodules = [*nodules, nodule]
-        else:
-            label = 1
-            nodule = new_nodule(label)
-            nodule["name"] = AI_LESION_NAME
-            nodule["color"] = list(AI_CYAN)
-            nodules = [nodule]
-        painted = detected & ((mask == 0) | (mask == label))
-        if not int(painted.sum()):
-            return "covered"
-        mask[painted] = np.uint8(label)
         db.info["annotation_actor"] = user_payload(user)
-        save_revision(db, head, image, mask, "ai-lesion",
-                      {"source": AI_LESION_NAME, "nodule_label": label}, nodules, changed_nodule=label)
-        return "added"
+        try:
+            return _paint_ai_lesion(db, head, image, np.asarray(lesion_mask) > 0)
+        except HTTPException:
+            return "skipped"
+
+
+def ensure_shared_ai_lesion(db, study_id: str) -> None:
+    """Fill this assignment from the exam's organ mask so every role sees the same AI lesion."""
+    from fastapi import HTTPException
+    from app.lung_api import check_editable, image_for
+    from app.models import AnnotationHead
+    from app.oncometra import image_directory
+    from app.oncometra_models import WorkspaceAssignment, WorkspaceCase
+
+    assignment = db.get(WorkspaceAssignment, study_id)
+    case = db.get(WorkspaceCase, assignment.case_id) if assignment else None
+    if case is None:
+        return
+    folder = image_directory(case)
+    labels_path = folder / "organ_labels.nii.gz"
+    table = load_organ_table(folder)
+    if table is None or not labels_path.is_file():
+        return
+    if not any(int(item.get("id", 0)) == 65000 for item in table.get("legend") or []):
+        return
+    stamp = labels_path.stat()
+    token = (stamp.st_mtime_ns, stamp.st_size)
+    with _ai_column_lock:
+        if _ai_column_sync.get(study_id) == token:
+            return
+    head = db.get(AnnotationHead, study_id)
+    if head is None:
+        return
+    try:
+        check_editable(db, head)
+        image = image_for(study_id)
+    except HTTPException:
+        return
+    detected = sitk.GetArrayFromImage(sitk.ReadImage(str(labels_path))) == np.uint16(65000)
+    if detected.shape != tuple(reversed(image.GetSize())) or not int(detected.sum()):
+        return
+    try:
+        outcome = _paint_ai_lesion(db, head, image, detected)
+    except HTTPException:
+        db.rollback()
+        return
+    if outcome in {"added", "updated", "unchanged"}:
+        with _ai_column_lock:
+            _ai_column_sync[study_id] = token
+    if outcome in {"added", "updated"}:
+        db.refresh(head)
 
 
 _DICE_NOTE = re.compile(r"\s*Score Dice[^.]+\.")

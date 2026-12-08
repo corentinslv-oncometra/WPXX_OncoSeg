@@ -23,6 +23,7 @@ function showLogin(){$('login-screen').hidden=false;$('workspace').hidden=true;s
 function reviewAccess(){return ['reviewer','admin'].includes(state.user?.role);}
 function heading(title,subtitle,buttons=''){return `<div class="page-heading"><div><h1>${escape(title)}</h1>${subtitle?`<p>${escape(subtitle)}</p>`:''}</div><div class="actions">${buttons}</div></div>`;}
 function cohortProjects(){return (state.data?.projects||[]).filter(project=>project.dataset);}
+function assignableCohorts(){return cohortProjects().filter(project=>cohortStatus(project).label==='Images prêtes');}
 function projectName(id){const project=state.data.projects.find(p=>p.id===id);return project?`${project.name} ${project.modality==='MR'?'IRM':'CT'}`:id;}
 function projectOptions(all=true, selected=state.project){return `${all?'<option value="">Toutes les cohortes</option>':''}${cohortProjects().map(p=>`<option value="${p.id}" ${p.id===selected?'selected':''}>${escape(projectName(p.id))}</option>`).join('')}`;}
 function showModal(title,html){$('modal-title').textContent=title;$('modal-body').innerHTML=html;$('modal').showModal();}
@@ -31,7 +32,7 @@ function pendingCount(){
   return state.data.cases.filter(item=>ids.has(item.project_id) && !state.data.assignments.some(row=>row.case_id===item.id && row.status==='approved')).length;
 }
 async function refresh(render=true){state.data=await api('/api/workspace');$('work-count').textContent=pendingCount();$('storage-status').textContent=state.data.storage==='ephemeral'?'Stockage temporaire':'Stockage local';if(render && state.tab!=='annotation') await showTab(state.tab);}
-async function showTab(tab){state.tab=tab;const selected=tab==='annotation'?'review':tab;document.querySelectorAll('[data-tab]').forEach(button=>button.classList.toggle('selected',button.dataset.tab===selected));$('annotation-page').hidden=tab!=='annotation';$('content').hidden=tab==='annotation';if(tab!=='annotation'){hideDetection();hideTracking();exitFollowMode();}if(tab==='annotation')return;const renders={datasets:platform.renderDatasets,cohorts:renderCohorts,review:renderReview,admin:renderAdmin};await renders[tab]();}
+async function showTab(tab){if(state.user?.role!=='admin' && (tab==='datasets'||tab==='admin')) tab='cohorts';state.tab=tab;const selected=tab==='annotation'?'review':tab;document.querySelectorAll('[data-tab]').forEach(button=>button.classList.toggle('selected',button.dataset.tab===selected));$('annotation-page').hidden=tab!=='annotation';$('content').hidden=tab==='annotation';if(tab!=='annotation'){hideDetection();hideTracking();exitFollowMode();}if(tab==='annotation')return;const renders={datasets:platform.renderDatasets,cohorts:renderCohorts,review:renderReview,admin:renderAdmin};await renders[tab]();}
 
 function cohortStatus(project){
   if(!project.cases) return {id:'failed', label:'Images non importées'};
@@ -363,8 +364,8 @@ async function openAssignment(id){
   watchDetection(id);
 }
 function projectChecks(selected){
-  const projects=state.data?.projects||[];
-  if(!projects.length) return '<p class="small-note">Aucune cohorte n’est ouverte.</p>';
+  const projects=assignableCohorts();
+  if(!projects.length) return '<p class="small-note">Aucune cohorte n’a l’état Images prêtes.</p>';
   const chosen=new Set(selected||[]);
   return projects.map(project=>`<label class="form-label"><span><input type="checkbox" name="projects" value="${escape(project.id)}" ${chosen.has(project.id)?'checked':''}> ${escape(project.name)} <small>${project.modality==='MR'?'IRM':'CT'}</small></span></label>`).join('');
 }
@@ -377,7 +378,7 @@ async function renderAdmin(){
   $('content').innerHTML=heading('Comptes','Création des radiologues et affectation des cohortes.','<button class="primary" data-action="add-user">Créer un radiologue</button>')+`<section class="table-panel"><table><thead><tr><th>Nom</th><th>Identifiant</th><th>Rôle</th><th>Accès</th></tr></thead><tbody>${rows}</tbody></table></section>`;
 }
 async function assignReader(caseId){state.users=await api('/api/users');showModal('Assigner un lecteur',`<form id="assign-form"><label class="form-label">Lecteur<select name="reader">${state.users.map(u=>`<option value="${u.id}">${escape(u.name)} / ${escape(roleName(u.role))}</option>`).join('')}</select></label><button class="primary">Assigner</button></form>`);$('assign-form').onsubmit=action(async event=>{event.preventDefault();await api(`/api/cases/${caseId}/assign`,{user_id:new FormData(event.target).get('reader')});$('modal').close();await refresh();toast('Lecteur assigné.');});}
-function addUser(){showModal('Créer un radiologue',`<form id="user-form"><label class="form-label">Nom<input name="name" required maxlength="120"></label><label class="form-label">Identifiant<input name="username" required pattern="[a-z0-9][a-z0-9._-]{2,79}" autocomplete="off"></label><label class="form-label">Mot de passe temporaire<input name="password" type="password" required minlength="12" autocomplete="new-password"></label><label class="form-label">Rôle<select name="role"><option value="reviewer" selected>Radiologue</option><option value="junior_annotator">Annotateur</option><option value="senior_annotator">Annotateur senior</option><option value="admin">Administrateur</option></select></label>${projectChecks([])}<p class="small-note">Le compte ne voit que les cohortes cochées. Le catalogue des datasets reste à l’administrateur. Transmettez le mot de passe en privé.</p><button class="primary">Créer le compte</button></form>`);$('user-form').onsubmit=action(async event=>{event.preventDefault();const form=new FormData(event.target);await api('/api/users',{name:form.get('name'),username:form.get('username'),password:form.get('password'),role:form.get('role'),projects:form.getAll('projects')});$('modal').close();await renderAdmin();toast('Compte créé.');});}
+function addUser(){showModal('Créer un radiologue',`<form id="user-form"><label class="form-label">Nom<input name="name" required maxlength="120"></label><label class="form-label">Identifiant<input name="username" required pattern="[a-z0-9][a-z0-9._-]{2,79}" autocomplete="off"></label><label class="form-label">Mot de passe temporaire<input name="password" type="password" required minlength="12" autocomplete="new-password"></label><label class="form-label">Rôle<select name="role"><option value="reviewer" selected>Radiologue</option><option value="junior_annotator">Annotateur</option><option value="senior_annotator">Annotateur senior</option><option value="admin">Administrateur</option></select></label>${projectChecks([])}<p class="small-note">Seules les cohortes à l’état Images prêtes peuvent être affectées. Transmettez le mot de passe en privé.</p><button class="primary">Créer le compte</button></form>`);$('user-form').onsubmit=action(async event=>{event.preventDefault();const form=new FormData(event.target);await api('/api/users',{name:form.get('name'),username:form.get('username'),password:form.get('password'),role:form.get('role'),projects:form.getAll('projects')});$('modal').close();await renderAdmin();toast('Compte créé.');});}
 async function editCohorts(userId){
   const account=state.users.find(item=>item.id===userId);
   if(!account||account.role==='admin') return;
@@ -386,7 +387,7 @@ async function editCohorts(userId){
     event.preventDefault();
     const chosen=new Set(new FormData(event.target).getAll('projects'));
     const current=new Set(account.projects||[]);
-    for(const project of state.data?.projects||[]){
+    for(const project of assignableCohorts()){
       const enabled=chosen.has(project.id);
       if(enabled===current.has(project.id)) continue;
       await api(`/api/projects/${project.id}/members/${userId}`,{enabled},'PUT');

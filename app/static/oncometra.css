@@ -125,3 +125,4 @@ dialog:has(.ds-detail){width:min(920px,calc(100vw - 30px))}
 .detection-actions{display:flex;justify-content:flex-end;margin-top:16px}
 .detection-actions button[hidden]{display:none}
 #detection-dice{margin:8px 0 0;font-weight:650}
+.app-nav button[hidden]{display:none}

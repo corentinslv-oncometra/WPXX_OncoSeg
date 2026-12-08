@@ -31,7 +31,7 @@ from app.services.annotation_review import (
 )
 from app.services.annotation_export import export_case_files
 from app.services.lung_geometry import crop_for_prompt, paint_stroke, same_grid, validate_image
-from app.services.nodules import MAX_NODULE_LABEL, new_nodule, snapshot_nodules, summarize_nodules
+from app.services.nodules import MAX_NODULE_LABEL, brush_drawn, lesion_kind, new_nodule, snapshot_nodules, summarize_nodules
 from app.services.storage import StudyStore, DATA_ROOT
 
 router = APIRouter(prefix="/api/lung", tags=["Research annotation"])
@@ -169,6 +169,16 @@ def selected_nodule(db, head, label):
     return selected, nodules
 
 
+def require_brush_lesion(nodule):
+    """The AI lesion and the folder segmentation stay in the column for every reader."""
+    kind = lesion_kind(nodule)
+    if kind == "brush":
+        return
+    if kind == "ai":
+        raise HTTPException(409, "La lésion détectée par l’IA ne peut pas être supprimée ni modifiée.")
+    raise HTTPException(409, "Seule une lésion dessinée au pinceau peut être supprimée ou modifiée.")
+
+
 def save_revision(db, head, image, mask, kind, details, nodules=None, changed_nodule=1):
     check_editable(db, head)
     revision_id = str(uuid4())
@@ -274,6 +284,10 @@ def annotation_state(study_id: UUID, db: Session = Depends(get_db)):
         if account is not None:
             _seed_tumor_overlay(db, str(study_id), image_directory(case) / "reference.nii.gz", account)
             db.refresh(head)
+    if assignment is not None:
+        from app.services.exam_autoseg import ensure_shared_ai_lesion
+        ensure_shared_ai_lesion(db, str(study_id))
+        db.refresh(head)
     nodules = nodules_for(db, head)
     current_revision = db.get(AnnotationRevision, head.revision_id) if head.revision_id else None
     return {"study_id": str(study_id), "version": head.version, "revision_id": head.revision_id,
@@ -311,7 +325,9 @@ def add_nodule(study_id: UUID, req: VersionRequest, db: Session = Depends(get_db
     label = (current.details.get("max_nodule_label", 1) if current else 1) + 1
     if label > MAX_NODULE_LABEL:
         raise HTTPException(422, "This case has used all 255 nodule IDs; deleted IDs are not recycled")
-    nodules = [*nodules_for(db, head), new_nodule(label)]
+    nodule = new_nodule(label)
+    nodule["origin"] = "brush"
+    nodules = [*nodules_for(db, head), nodule]
     image = image_for(str(study_id))
     return save_revision(db, head, image, current_mask(head, image), "add-nodule",
                          {"nodule_label": label}, nodules, changed_nodule=label)
@@ -428,6 +444,7 @@ def stroke(study_id: UUID, req: StrokeRequest, db: Session = Depends(get_db)):
     check_version(head, req.version)
     check_editable(db, head)
     nodule, nodules = selected_nodule(db, head, req.nodule_label)
+    require_brush_lesion(nodule)
     image = image_for(str(study_id))
     mask = current_mask(head, image)
     try:
@@ -460,8 +477,16 @@ def restore_initial(study_id: UUID, req: VersionRequest, db: Session = Depends(g
     head = study_head(db, study_id)
     check_version(head, req.version)
     image = image_for(str(study_id))
-    return save_revision(db, head, image, np.zeros(image.GetSize()[::-1], dtype=np.uint8), "restore-initial", {},
-                         [new_nodule(1)], changed_nodule=None)
+    nodules = nodules_for(db, head)
+    kept = [nodule for nodule in nodules if not brush_drawn(nodule)]
+    mask = current_mask(head, image)
+    for nodule in nodules:
+        if brush_drawn(nodule):
+            mask[mask == nodule["label"]] = 0
+    if not kept:
+        mask = np.zeros(image.GetSize()[::-1], dtype=np.uint8)
+        kept = [new_nodule(1)]
+    return save_revision(db, head, image, mask, "restore-initial", {}, kept, changed_nodule=None)
 
 
 @router.post("/studies/{study_id}/clear")
@@ -469,6 +494,7 @@ def clear(study_id: UUID, req: NoduleRequest, db: Session = Depends(get_db)):
     head = study_head(db, study_id)
     check_version(head, req.version)
     nodule, nodules = selected_nodule(db, head, req.nodule_label)
+    require_brush_lesion(nodule)
     image = image_for(str(study_id))
     mask = current_mask(head, image)
     mask[mask == nodule["label"]] = 0
@@ -482,6 +508,7 @@ def delete_mask(study_id: UUID, req: NoduleRequest, db: Session = Depends(get_db
     check_version(head, req.version)
     check_editable(db, head)
     nodule, nodules = selected_nodule(db, head, req.nodule_label)
+    require_brush_lesion(nodule)
     image = image_for(str(study_id))
     mask = current_mask(head, image)
     if not nodule["voxel_count"] and req.nodule_label is None:
@@ -676,6 +703,7 @@ def start_job(study_id: UUID, req: SegmentationRequest, db: Session = Depends(ge
     check_version(head, req.version)
     check_editable(db, head)
     nodule, _ = selected_nodule(db, head, req.nodule_label)
+    require_brush_lesion(nodule)
     if not model["available"]:
         raise HTTPException(503, "Segmentation model is unavailable. Manual annotation remains available.")
     try:
@@ -743,6 +771,7 @@ def accept_job(study_id: UUID, job_id: UUID, req: VersionRequest, db: Session = 
     if job.status != "succeeded":
         raise HTTPException(409, "Only a completed proposal can be accepted")
     nodule, nodules = selected_nodule(db, head, job.prompt.get("nodule_label", 1))
+    require_brush_lesion(nodule)
     target_changed = (nodule["mask_revision_id"] != job.prompt["nodule_revision_id"]
                       if "nodule_revision_id" in job.prompt else job.base_version != head.version)
     if target_changed:
