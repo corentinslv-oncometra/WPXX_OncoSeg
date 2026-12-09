@@ -333,6 +333,27 @@ function renderSegState(source){
   else if(source.seg_present){seg.textContent='SEG présent · non utilisé';seg.classList.add('unused');}
   else{seg.textContent='SEG absent';seg.classList.add('absent');}
 }
+function rememberBrowse(row, source){
+  const panelOpen=!!state.browse?.panelOpen;
+  const expandedPatient=state.browse?.expandedPatient||'';
+  const apply=()=>{
+    if(state.assignment?.id!==row.id) return;
+    state.browse.patientId=source.local_patient;
+    state.browse.timepointId=source.local_timepoint;
+    state.browse.panelOpen=panelOpen;
+    if(!state.browse.expandedPatient) state.browse.expandedPatient=source.local_patient;
+    renderBrowseNav();
+    if(!state.browse.panelOpen) return;
+    const shown=state.browse.expandedPatient;
+    loadPatientSeg(shown).then(()=>{if(state.assignment?.id===row.id) renderBrowseNav();}).catch(()=>{});
+  };
+  if(state.browse&&state.browse.path===source.local_path&&state.browse.catalog){apply();return;}
+  api(`/api/projects/${row.project_id}/local-catalog?path=${encodeURIComponent(source.local_path)}`).then(catalog=>{
+    if(state.assignment?.id!==row.id) return;
+    state.browse={projectId:row.project_id, path:source.local_path, catalog, panelOpen, expandedPatient};
+    apply();
+  }).catch(()=>{});
+}
 async function openAssignment(id){
   let row=state.data.assignments.find(a=>a.id===id);if(!row){await refresh(false);row=state.data.assignments.find(a=>a.id===id);}
   if(!row)throw new Error('Lecture introuvable');state.assignment=row;
@@ -340,28 +361,14 @@ async function openAssignment(id){
   const exam=state.data.cases.find(item=>item.id===row.case_id);
   const source=exam?.source;
   renderSegState(source);
-  if(source?.local_path&&source.local_patient&&source.local_timepoint){
-    const panelOpen=!!state.browse?.panelOpen;
-    const expandedPatient=state.browse?.expandedPatient||'';
-    if(!state.browse||state.browse.path!==source.local_path||!state.browse.catalog){
-      const catalog=await api(`/api/projects/${row.project_id}/local-catalog?path=${encodeURIComponent(source.local_path)}`);
-      state.browse={projectId:row.project_id, path:source.local_path, catalog, panelOpen, expandedPatient};
-    }
-    state.browse.patientId=source.local_patient;
-    state.browse.timepointId=source.local_timepoint;
-    state.browse.panelOpen=panelOpen;
-    if(!state.browse.expandedPatient) state.browse.expandedPatient=source.local_patient;
-    if(state.browse.panelOpen){
-      await loadPatientSeg(source.local_patient);
-      if(state.browse.expandedPatient!==source.local_patient) await loadPatientSeg(state.browse.expandedPatient);
-    }
-  }
-  $('viewer').src=`/viewer?study_id=${id}&embedded=1`;await showTab('annotation');
-  renderBrowseNav();
+  $('viewer').src=`/viewer?study_id=${id}&embedded=1`;
+  await showTab('annotation');
   followStored=false;
   setTrackLabel();
   rememberStoredTracking(id);
   watchDetection(id);
+  if(source?.local_path&&source.local_patient&&source.local_timepoint) rememberBrowse(row, source);
+  else renderBrowseNav();
 }
 function projectChecks(selected){
   const projects=assignableCohorts();

@@ -1,7 +1,7 @@
 import {collectDirectoryEntries, classifyFiles, hiddenPath} from '/import-files.mjs?v=dicom-import-1';
 import {PLANE_AXES, zoomTransform, wheelPixels, nextFocus, isTextEditing, UndoQueue, ViewerFullscreen} from '/viewer-controls.mjs?v=fullscreen-1';
 import {workflowState, STATUS_LABELS} from '/annotation-workflow.mjs?v=nodules-1';
-import {jobNoduleLabel, selectedNodule} from '/nodule-controls.mjs?v=nodules-1';
+import {jobNoduleLabel, previewLabel, selectedNodule} from '/nodule-controls.mjs?v=nodules-1';
 import {DIAMETER_PRESETS, createEditSettings, normalizeDiameter, strokeSpec, sphereSectionRadius} from '/mask-editing.mjs?v=mask-tools-1';
 import {createLongitudinal} from '/assets/longitudinal.mjs?v=follow-18';
 
@@ -580,8 +580,11 @@ function renderView(view) {
   const low = state.window.level - state.window.width / 2;
   const boxes = state.organBoxes || [];
   const outlineKey = boxes.map((item) => item.label).join(",");
-  const rasterKey = [state.volume, opacity, low, state.window.width, slice,
-    state.displayVersion, signX, signY,
+  const overlay = state.preview ? state.proposal : state.mask;
+  const targetLabel = state.preview ? jobNoduleLabel(state.job) : null;
+  const maskColors = {...state.noduleColors, 256: [255, 102, 94], 257: [245, 186, 85]};
+  const rasterKey = [state.volume, state.mask, overlay, opacity, low, state.window.width, slice,
+    state.preview, targetLabel, state.displayVersion, signX, signY,
     state.organs, state.soloOrgan, state.organVisible, state.segmentationFile, state.reference, outlineKey];
   // Zoom, pan and crosshair changes reuse the raster instead of windowing every voxel again.
   if (!view.rasterKey || rasterKey.some((value, i) => value !== view.rasterKey[i])) {
@@ -597,13 +600,17 @@ function renderView(view) {
       if (normal === 2) {x = nativeU; y = nativeV; z = slice;} else if (normal === 1) {x = nativeU; y = slice; z = nativeV;} else {x = slice; y = nativeU; z = nativeV;}
       const index = offset(x, y, z), p = (v * width + u) * 4;
       const value = Math.max(0, Math.min(255, (state.volume[index] - low) * 255 / state.window.width));
+      const label = previewLabel(state.mask?.[index] || 0, state.preview && overlay?.[index], targetLabel);
+      const showMask = Boolean(label) && !state.hiddenNodules.has(label) && opacity > 0;
+      const maskColor = maskColors[label] || [104, 237, 182];
       const organ = state.organs ? state.organs[index] : 0;
       const organIsTumor = organ === 65000;
       const showOrgan = state.organVisible && organ && !organIsTumor && (!state.soloOrgan || organ === state.soloOrgan);
       const showAi = state.organVisible && organIsTumor && (!state.soloOrgan || state.soloOrgan === 65000);
       const showSeg = Boolean(state.overlay && state.reference && state.reference[index] > 0 && opacity > 0);
       let lesionColor = null;
-      if (showAi && showSeg) lesionColor = aiCyan.map((channel, i) => Math.round((channel + color[i]) / 2));
+      if (showMask) lesionColor = maskColor;
+      else if (showAi && showSeg) lesionColor = aiCyan.map((channel, i) => Math.round((channel + tumorRed[i]) / 2));
       else if (showAi) lesionColor = aiCyan;
       else if (showSeg) lesionColor = tumorRed;
       let red = value, green = value, blue = value;
@@ -617,7 +624,7 @@ function renderView(view) {
       pixels.data[p] = red; pixels.data[p + 1] = green; pixels.data[p + 2] = blue;
       pixels.data[p + 3] = 255;
       if (lesionColor) {
-        const cover = showSeg && !showAi ? opacity : 1;
+        const cover = showMask || (showSeg && !showAi) ? opacity : 1;
         lesionPixels.data[p] = lesionColor[0];
         lesionPixels.data[p + 1] = lesionColor[1];
         lesionPixels.data[p + 2] = lesionColor[2];
@@ -708,9 +715,10 @@ function renderView(view) {
   if (strokePreview?.points && strokePreview.spec) {
     const spacing = state.meta.spacing_xyz;
     const distance = (slice - strokePreview.slice) * spacing[normal];
+    const samePlane = strokePreview.plane === view.plane && slice === strokePreview.slice;
     const radiusMm = strokePreview.spec.spherical
       ? sphereSectionRadius(strokePreview.spec.radius_mm, distance)
-      : view.plane === strokePreview.plane && slice === strokePreview.slice ? strokePreview.spec.radius_mm : null;
+      : samePlane ? strokePreview.spec.radius_mm : null;
     if (radiusMm) {
       const nodule = (state.meta.nodules || []).find((item) => item.label === strokePreview.noduleLabel);
       const color = strokePreview.tool === "erase" ? [244, 135, 118] : nodule && isRecordedTumor(nodule) ? tumorRed : (nodule?.color || [104, 237, 182]);
@@ -857,7 +865,7 @@ for (const view of views) {
     if (noduleLabel != null && state.hiddenNodules.delete(noduleLabel)) {state.displayVersion++; renderNodules();}
     view.canvas.setPointerCapture(event.pointerId);
     view.drag = {start: point, screen: [event.clientX, event.clientY], pan: [...view.pan], zoom: view.zoom, tool: state.tool,
-      noduleLabel, previousBox: state.box, slice: state.cross[axes(view.plane)[2]]};
+      plane: view.plane, noduleLabel, previousBox: state.box, slice: state.cross[axes(view.plane)[2]]};
     if (isEditTool()) {view.drag.points = [point]; view.drag.spec = strokeSpec(state.tool, state.editSettings); state.brushHover = {plane: view.plane, center: point3(view.plane, ...point)};}
     if (state.tool === "crosshair") {state.cross = point3(view.plane, ...point.map(Math.round)); armOrganHold(view, point, event);}
     if (state.tool === "box") state.box = {plane: view.plane, frame_index: view.drag.slice, box_xyxy: [...point, ...point]};
@@ -897,6 +905,8 @@ for (const view of views) {
         // Defer point-only edits so a double-click focuses the view without painting a dot.
         pointTimer = setTimeout(task(flushPendingPoint), 600);
       } else {
+        liveStroke = drag;
+        requestRender();
         try {await pointSave; await paintDrawnStroke(payload, drag);} finally {liveStroke = null; requestRender();}
       }
     }

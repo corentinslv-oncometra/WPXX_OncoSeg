@@ -144,6 +144,15 @@ def lock_head(db, head, advance=False):
         raise HTTPException(409, "The case changed in another session. Reload; nothing was overwritten.")
 
 
+def _display_range(image):
+    """Window hint from a sparse sample. A full-volume sort stalled every open."""
+    pixels = sitk.GetArrayViewFromImage(image)
+    step = 8 if pixels.size > 250_000 else 1
+    sample = pixels[::step, ::step, ::step]
+    low, high = np.percentile(sample, (1, 99))
+    return [float(low), float(high)]
+
+
 def current_mask(head, image):
     if not head.revision_id:
         return np.zeros(tuple(reversed(image.GetSize())), dtype=np.uint8)
@@ -301,7 +310,7 @@ def annotation_state(study_id: UUID, db: Session = Depends(get_db)):
             "size_xyz": image.GetSize(), "spacing_xyz": image.GetSpacing(), "origin_xyz": image.GetOrigin(),
             "direction": image.GetDirection(), "transfer_dtype": "float32-le", "array_order": "zyx",
             "modality": db.get(StudyRecord, str(study_id)).modality,
-            "display_range": [float(np.percentile(sitk.GetArrayViewFromImage(image), 1)), float(np.percentile(sitk.GetArrayViewFromImage(image), 99))],
+            "display_range": _display_range(image),
             "history": [{"id": row.id, "parent_id": row.parent_id, "kind": row.kind, "details": row.details,
                          "created_at": row.created_at.isoformat() + "Z"} for row in history],
             "jobs": [public_job(job) for job in jobs]}

@@ -753,6 +753,14 @@ def ensure_shared_ai_lesion(db, study_id: str) -> None:
     head = db.get(AnnotationHead, study_id)
     if head is None:
         return
+    if head.revision_id:
+        from app.lung_api import nodules_for
+        nodules = nodules_for(db, head)
+        present = next((item for item in nodules if item.get("origin") == "ai" or item.get("name") == AI_LESION_NAME), None)
+        if present and int(present.get("voxel_count") or 0) > 0:
+            with _ai_column_lock:
+                _ai_column_sync[study_id] = token
+            return
     try:
         check_editable(db, head)
         image = image_for(study_id)
@@ -766,7 +774,7 @@ def ensure_shared_ai_lesion(db, study_id: str) -> None:
     except HTTPException:
         db.rollback()
         return
-    if outcome in {"added", "updated", "unchanged"}:
+    if outcome in {"added", "updated", "unchanged", "partial", "covered"}:
         with _ai_column_lock:
             _ai_column_sync[study_id] = token
     if outcome in {"added", "updated"}:
