@@ -583,6 +583,8 @@ function renderView(view) {
   const overlay = state.preview ? state.proposal : state.mask;
   const targetLabel = state.preview ? jobNoduleLabel(state.job) : null;
   const maskColors = {...state.noduleColors, 256: [255, 102, 94], 257: [245, 186, 85]};
+  const aiLabels = new Set((state.meta.nodules || []).filter((nodule) => lesionKind(nodule) === "ai").map((nodule) => nodule.label));
+  const aiHidden = [...aiLabels].some((label) => state.hiddenNodules.has(label));
   const rasterKey = [state.volume, state.mask, overlay, opacity, low, state.window.width, slice,
     state.preview, targetLabel, state.displayVersion, signX, signY,
     state.organs, state.soloOrgan, state.organVisible, state.segmentationFile, state.reference, outlineKey];
@@ -601,12 +603,12 @@ function renderView(view) {
       const index = offset(x, y, z), p = (v * width + u) * 4;
       const value = Math.max(0, Math.min(255, (state.volume[index] - low) * 255 / state.window.width));
       const label = previewLabel(state.mask?.[index] || 0, state.preview && overlay?.[index], targetLabel);
-      const showMask = Boolean(label) && !state.hiddenNodules.has(label) && opacity > 0;
+      const showMask = Boolean(label) && !aiLabels.has(label) && !state.hiddenNodules.has(label) && opacity > 0;
       const maskColor = maskColors[label] || [104, 237, 182];
       const organ = state.organs ? state.organs[index] : 0;
       const organIsTumor = organ === 65000;
       const showOrgan = state.organVisible && organ && !organIsTumor && (!state.soloOrgan || organ === state.soloOrgan);
-      const showAi = state.organVisible && organIsTumor && (!state.soloOrgan || state.soloOrgan === 65000);
+      const showAi = state.organVisible && organIsTumor && !aiHidden && (!state.soloOrgan || state.soloOrgan === 65000);
       const showSeg = Boolean(state.overlay && state.reference && state.reference[index] > 0 && opacity > 0);
       let lesionColor = null;
       if (showMask) lesionColor = maskColor;
@@ -1139,8 +1141,8 @@ function syncSegmentation() {
   const button = $("toggle-overlay");
   if (!button) return;
   button.title = state.segmentationFile
-    ? "Affiche uniquement le fichier de segmentation déjà présent."
-    : "Aucun fichier de segmentation pour cet examen.";
+    ? "Fichier SEG de l’examen, et lésions dessinées au pinceau."
+    : "Lésions dessinées au pinceau. Aucun fichier SEG pour cet examen.";
 }
 function toggleOverlay() {state.overlay = !state.overlay; $("toggle-overlay").classList.toggle("active", state.overlay); requestRender();}
 $("toggle-overlay").addEventListener("click", toggleOverlay);
