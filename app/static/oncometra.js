@@ -833,7 +833,7 @@ function startTracking(){
       watchTracking(state.assignment.id);
       return;
     }
-    try{await enterFollowMode();return;}catch(error){if(!['Aucun suivi enregistré pour ce patient.','Le suivi existe, mais aucun examen n’est ouvert pour l’afficher.','Le suivi enregistré n’a pas de position recalée.'].includes(error.message)) throw error;}
+    try{await enterFollowMode();return;}catch(error){if(!['Aucun suivi enregistré pour ce patient.','Le suivi existe, mais aucun examen n’est ouvert pour l’afficher.','Le suivi existe, mais aucune image de ces examens n’est disponible.','Le suivi enregistré n’a pas de position recalée.'].includes(error.message)) throw error;}
     openTracking({state:'running',detail:'Préparation du suivi…',percent:4,elapsed_s:0,lesions:[]});
     try{
       const status=await api(`/api/studies/${state.assignment.id}/lesion-tracking`,{});

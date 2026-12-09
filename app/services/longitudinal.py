@@ -135,8 +135,12 @@ def without_registration_scores(bundle: dict) -> dict:
     return bundle
 
 
-def longitudinal_bundle(case_id: str, user_id: str) -> dict:
-    """Dates, lesion centres and the evolution table for the viewer."""
+def longitudinal_bundle(case_id: str) -> dict:
+    """Dates, lesion centres and the evolution table for the viewer.
+
+    A date is shown when this patient's follow-up kept it and its image is on
+    disk. The person looking does not need their own annotation task for it.
+    """
     folder = tracking_folder(case_id)
     path = folder / "tracking.json"
     if not path.is_file():
@@ -147,15 +151,11 @@ def longitudinal_bundle(case_id: str, user_id: str) -> dict:
     if _missing_registration(records):
         raise LongitudinalError("Le suivi enregistré n’a pas de position recalée.")
     timeline = {row["label"]: row for row in patient_timeline(case_id)}
-    studies = _studies_for_user(user_id, [row["case_id"] for row in timeline.values()])
     alignments = {str(item.get("time_id")): item for item in payload.get("alignments") or [] if item.get("time_id")}
     dates = []
     for time_id in times:
         row = timeline.get(time_id)
-        if row is None:
-            continue
-        study_id = studies.get(row["case_id"])
-        if study_id is None:
+        if row is None or not os.path.isfile(row["image"]):
             continue
         geometry = _image_geometry(row["image"])
         labels = _read_labels(folder / f"{_safe_name(time_id)}.nii.gz")
@@ -170,13 +170,12 @@ def longitudinal_bundle(case_id: str, user_id: str) -> dict:
         dates.append({
             **geometry,
             "time_id": time_id,
-            "study_id": study_id,
             "shift_mm": registered_shift(centers),
             "lesions": centers,
             "alignment": alignments.get(time_id),
         })
     if not dates:
-        raise LongitudinalError("Le suivi existe, mais aucun examen n’est ouvert pour l’afficher.")
+        raise LongitudinalError("Le suivi existe, mais aucune image de ces examens n’est disponible.")
     return {
         "baseline": payload.get("baseline") or dates[0]["time_id"],
         "dates": dates,
@@ -271,12 +270,12 @@ def commit_number_change(folder, source: int, target: int, *, swap: bool) -> boo
     return bool(mapping.get(int(source)) == int(target) and mapping.get(int(target)) == int(source))
 
 
-def renumber_lesion(case_id: str, user_id: str, source: int, target: int, *, swap: bool) -> dict:
+def renumber_lesion(case_id: str, source: int, target: int, *, swap: bool) -> dict:
     """Change one lesion number for the whole follow-up and return the viewer bundle."""
     if followup_running(case_id):
         raise LongitudinalError("Un calcul de suivi est en cours. Le numéro pourra être modifié quand il sera terminé.")
     swapped = commit_number_change(tracking_folder(case_id), source, target, swap=swap)
-    bundle = longitudinal_bundle(case_id, user_id)
+    bundle = longitudinal_bundle(case_id)
     bundle["renumber"] = {"from": int(source), "to": int(target), "swapped": swapped}
     return bundle
 
@@ -289,35 +288,34 @@ def _tracked_times(payload: dict, records: list[dict]) -> list[str]:
 
 
 def label_volume(case_id: str, time_id: str) -> np.ndarray:
+    _timeline_row(case_id, time_id)
     folder = tracking_folder(case_id)
     labels = _read_labels(folder / f"{_safe_name(time_id)}.nii.gz")
     if labels is None:
         raise LongitudinalError("Le masque numéroté de cette date est introuvable.")
-    known = {row["label"] for row in patient_timeline(case_id)}
-    if time_id not in known:
-        raise LongitudinalError("Cette date n’appartient pas à ce patient.")
     return np.ascontiguousarray(labels.astype("<u2"))
+
+
+def timeline_volume(case_id: str, time_id: str) -> np.ndarray:
+    """CT of one follow-up date. The date must belong to this patient."""
+    row = _timeline_row(case_id, time_id)
+    if not os.path.isfile(row["image"]):
+        raise LongitudinalError("L’image de cet examen est introuvable.")
+    image = sitk.ReadImage(row["image"])
+    return np.ascontiguousarray(sitk.GetArrayViewFromImage(image).astype("<f4", copy=False))
+
+
+def _timeline_row(case_id: str, time_id: str) -> dict:
+    row = {item["label"]: item for item in patient_timeline(case_id)}.get(time_id)
+    if row is None:
+        raise LongitudinalError("Cette date n’appartient pas à ce patient.")
+    return row
 
 
 def _missing_registration(records: list[dict]) -> bool:
     """Files written before the registered Z was stored cannot align different slice counts."""
     present = [record for record in records if record.get("volume_cm3")]
     return any("registered_z_mm" not in record for record in present)
-
-
-def _studies_for_user(user_id: str, case_ids: list[str]) -> dict[str, str]:
-    from app.db import SessionLocal
-    from app.oncometra_models import WorkspaceAssignment
-    from sqlalchemy import select
-
-    if not case_ids:
-        return {}
-    with SessionLocal() as db:
-        rows = db.execute(select(WorkspaceAssignment.case_id, WorkspaceAssignment.study_id).where(
-            WorkspaceAssignment.user_id == user_id,
-            WorkspaceAssignment.case_id.in_(case_ids),
-        )).all()
-    return {case_id: study_id for case_id, study_id in rows}
 
 
 def _image_geometry(path: str) -> dict:

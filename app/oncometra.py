@@ -900,13 +900,28 @@ def study_longitudinal(study_id: UUID, user=Depends(current_user)):
         _, case = get_assignment(db, study_id, user)
         case_id = case.id
     try:
-        bundle = longitudinal_bundle(case_id, user.id)
+        bundle = longitudinal_bundle(case_id)
     except LongitudinalError as error:
         raise HTTPException(404, str(error)) from error
     if user.role != "admin":
         from app.services.longitudinal import without_registration_scores
         without_registration_scores(bundle)
     return bundle
+
+
+@app.get("/api/studies/{study_id}/longitudinal/volume")
+def study_longitudinal_volume(study_id: UUID, time: str, user=Depends(current_user)):
+    """CT of one date in this patient's follow-up. Opening that date is not required."""
+    from app.services.longitudinal import LongitudinalError, timeline_volume
+    with SessionLocal() as db:
+        _, case = get_assignment(db, study_id, user)
+        case_id = case.id
+    try:
+        pixels = timeline_volume(case_id, time)
+    except LongitudinalError as error:
+        raise HTTPException(404, str(error)) from error
+    return Response(content=gzip.compress(pixels.tobytes(), compresslevel=1), media_type="application/octet-stream",
+                    headers={"Content-Encoding": "gzip", "Cache-Control": "no-store"})
 
 
 @app.get("/api/studies/{study_id}/longitudinal/labels")
@@ -931,7 +946,7 @@ def study_longitudinal_number(study_id: UUID, body: LesionNumberChange, user=Dep
         _, case = get_assignment(db, study_id, user)
         case_id = case.id
     try:
-        return renumber_lesion(case_id, user.id, body.lesion_id, body.number, swap=body.swap)
+        return renumber_lesion(case_id, body.lesion_id, body.number, swap=body.swap)
     except NumberSwapRequired as error:
         raise HTTPException(409, str(error)) from error
     except LongitudinalError as error:

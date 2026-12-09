@@ -3,7 +3,7 @@ import {PLANE_AXES, zoomTransform, wheelPixels, nextFocus, isTextEditing, UndoQu
 import {workflowState, STATUS_LABELS} from '/annotation-workflow.mjs?v=nodules-1';
 import {jobNoduleLabel, previewLabel, selectedNodule} from '/nodule-controls.mjs?v=nodules-1';
 import {DIAMETER_PRESETS, createEditSettings, normalizeDiameter, strokeSpec, sphereSectionRadius} from '/mask-editing.mjs?v=mask-tools-1';
-import {createLongitudinal} from '/assets/longitudinal.mjs?v=follow-18';
+import {createLongitudinal} from '/assets/longitudinal.mjs?v=follow-19';
 
 const $ = (id) => document.getElementById(id);
 const embedded = new URLSearchParams(location.search).get('embedded') === '1';
@@ -507,12 +507,9 @@ const longitudinal = createLongitudinal({
   view: $('longitudinal-view'),
   inspector: $('follow-inspector'),
   windowing: () => state.window,
-  loadVolume: async (studyId) => {
-    const meta = await json(`/api/lung/studies/${studyId}`);
-    const response = await api(`/api/lung/studies/${studyId}/volume`);
-    const volume = new Float32Array(await response.arrayBuffer());
-    if (volume.length !== meta.size_xyz.reduce((a, b) => a * b, 1)) throw new Error('Volume de suivi illisible.');
-    return {meta, volume};
+  loadVolume: async (timeId) => {
+    const response = await api(`/api/studies/${state.id}/longitudinal/volume?time=${encodeURIComponent(timeId)}`);
+    return {volume: new Float32Array(await response.arrayBuffer())};
   },
   loadLabels: async (timeId) => new Uint16Array(await (await api(`/api/studies/${state.id}/longitudinal/labels?time=${encodeURIComponent(timeId)}`)).arrayBuffer()),
   onChange: (active) => {

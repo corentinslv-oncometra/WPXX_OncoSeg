@@ -289,8 +289,10 @@ export function createLongitudinal({view, inspector, windowing, loadVolume, load
     onChange(true);
     renderInspector();
     await Promise.all(dates.map(async (date) => {
-      const [volume, labels] = await Promise.all([loadVolume(date.study_id), loadLabels(date.time_id)]);
+      const [volume, labels] = await Promise.all([loadVolume(date.time_id), loadLabels(date.time_id)]);
       if (!active) return;
+      const expected = date.size_xyz.reduce((total, size) => total * size, 1);
+      if (volume.volume.length !== expected) throw new Error('Volume de suivi illisible.');
       date.volume = volume.volume;
       date.labels = labels.length === volume.volume.length ? labels : null;
       date.slice = Math.floor(date.size_xyz[2] / 2);

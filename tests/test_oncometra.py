@@ -1036,6 +1036,45 @@ def test_follow_numbers_one_liver_lesion_across_dates_and_skips_a_bare_exam(clie
     assert saved["stored"] is True
 
 
+def test_a_follow_up_date_is_shown_without_opening_it(clients):
+    admin, _, _ = clients
+    patient = "HCC-" + str(uuid4())[:8]
+    first, second = fixture_case(), fixture_case()
+    _share_patient(first, patient, "1999-04-30/series-a")
+    _share_patient(second, patient, "1999-06-01/series-b")
+    from app.services.lesion_followup import tracking_folder
+    folder = tracking_folder(second.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "tracking.json").write_text(json.dumps({
+        "baseline": "1999-04-30",
+        "times": ["1999-04-30", "1999-06-01"],
+        "lesions": [
+            {"lesion_id": 1, "time_id": "1999-04-30", "status": "nouvelle", "volume_cm3": 1.2, "registered_z_mm": 10.4},
+            {"lesion_id": 1, "time_id": "1999-06-01", "status": "stable", "volume_cm3": 1.2, "registered_z_mm": 10.4},
+        ],
+    }), encoding="utf-8")
+    study = assigned(admin, second)
+    view = admin.get(f"/api/studies/{study}/longitudinal")
+    assert view.status_code == 200, view.text
+    body = view.json()
+    assert [item["time_id"] for item in body["dates"]] == ["1999-04-30", "1999-06-01"]
+    assert "study_id" not in body["dates"][0]
+    volume = admin.get(f"/api/studies/{study}/longitudinal/volume", params={"time": "1999-04-30"})
+    assert volume.status_code == 200, volume.text
+    payload = volume.content
+    if payload[:2] == b"\x1f\x8b":
+        import gzip
+        payload = gzip.decompress(payload)
+    assert len(payload) == 24 * 24 * 24 * 4
+    refused = admin.get(f"/api/studies/{study}/longitudinal/volume", params={"time": "1999-01-01"})
+    assert refused.status_code == 404
+    from app.oncometra_models import WorkspaceAssignment
+    from sqlalchemy import func, select
+    with SessionLocal() as db:
+        opened = db.scalar(select(func.count()).select_from(WorkspaceAssignment).where(WorkspaceAssignment.case_id == first.id))
+    assert opened == 0
+
+
 def _annotation_mask(client, study, revision_id):
     payload = client.get(f"/api/lung/studies/{study}/mask", params={"revision_id": revision_id}).content
     if payload[:2] == b"\x1f\x8b":
