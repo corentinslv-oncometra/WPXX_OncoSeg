@@ -211,18 +211,21 @@ function renderPatientPicker(){
   $('browse-time').onchange=()=>{browse.timepointId=$('browse-time').value;};
   $('browse-open').onclick=action(()=>openBrowsed());
 }
+let importClock = 0;
 function showImportProgress(title, status){
   const panel=$('import-live');
   if(panel){
     panel.hidden=false;
     $('import-progress-title').textContent=title;
     paintImportProgress(status);
+    startImportClock();
     panel.scrollIntoView({block:'nearest'});
     return;
   }
   if($('import-progress-title')) $('import-progress-title').textContent=title;
   if($('import-dialog')&&!$('import-dialog').open) $('import-dialog').showModal();
   paintImportProgress(status);
+  startImportClock();
 }
 function paintImportProgress(status){
   const detail=$('import-progress-detail');
@@ -230,13 +233,33 @@ function paintImportProgress(status){
   detail.textContent=status.message||status.detail||'';
   const known=typeof status.percent==='number';
   const percent=known?Math.max(0,Math.min(100,Math.round(status.percent))):0;
+  const bar=$('import-progress-bar');
   $('import-progress-percent').textContent=known?`${percent} %`:'En cours';
-  $('import-progress-bar').style.width=known?`${percent}%`:'40%';
+  bar.parentElement.classList.toggle('indeterminate', !known);
+  bar.style.width=known?`${percent}%`:'';
   const error=$('import-progress-error');
   error.hidden=!status.error;
   error.textContent=status.error||'';
 }
+function startImportClock(){
+  const node=$('import-progress-time');
+  if(!node) return;
+  const started=Date.now();
+  node.hidden=false;
+  const tick=()=>{
+    const seconds=Math.floor((Date.now()-started)/1000);
+    const text=[Math.floor(seconds/3600), Math.floor((seconds%3600)/60), seconds%60].map(value=>String(value).padStart(2,'0')).join(':');
+    node.textContent=`Temps écoulé ${text}`;
+  };
+  tick();
+  clearInterval(importClock);
+  importClock=setInterval(tick, 1000);
+}
 function closeImportProgress(){
+  clearInterval(importClock);
+  importClock=0;
+  const clock=$('import-progress-time');
+  if(clock) clock.hidden=true;
   const panel=$('import-live');
   if(panel) panel.hidden=true;
   if($('import-dialog')?.open) $('import-dialog').close();

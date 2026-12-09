@@ -121,6 +121,9 @@ dialog:has(.ds-detail){width:min(920px,calc(100vw - 30px))}
 .detection-percent{margin:12px 0 10px;font-size:2.4rem;font-weight:550;letter-spacing:-.04em}
 .detection-track{height:10px;background:#e7edf5;border-radius:99px;overflow:hidden}
 .detection-track span{display:block;height:100%;width:0;background:#0a5ad4;border-radius:99px}
+.detection-track.indeterminate span{width:38%;animation:detection-slide 1.15s ease-in-out infinite}
+@keyframes detection-slide{from{transform:translateX(-120%)}to{transform:translateX(280%)}}
+@media (prefers-reduced-motion:reduce){.detection-track.indeterminate span{animation:none;width:40%}}
 .detection-time{margin:14px 0 0;color:var(--muted);font-variant-numeric:tabular-nums}
 .detection-actions{display:flex;justify-content:flex-end;margin-top:16px}
 .detection-actions button[hidden]{display:none}
