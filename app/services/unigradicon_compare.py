@@ -33,6 +33,7 @@ class SavedPair:
     moving_image: Path | None
     fixed_organs: Path | None
     moving_organs: Path | None
+    moving_lesions: Path | None = None
     problem: str = ""
 
     @property
@@ -76,6 +77,7 @@ def pairs_for_patient(patient: str, cancer: str, cases: list, tracking: dict) ->
             moving_image=None if moving_paths is None else moving_paths[0],
             fixed_organs=None if fixed_paths is None else fixed_paths[1],
             moving_organs=None if moving_paths is None else moving_paths[1],
+            moving_lesions=None if moving_paths is None else moving_paths[2],
             problem=problem,
         ))
     return rows
@@ -167,13 +169,13 @@ def _tracking_file(token: str) -> Path:
     return _tracking_dir(token) / "tracking.json"
 
 
-def _exam_files(case) -> tuple[Path, Path] | None:
+def _exam_files(case) -> tuple[Path, Path, Path] | None:
     image = DATA_ROOT / "workspace" / "cases" / case.id / "image.nii.gz"
     source = case.source or {}
     organs = series_result_dir(str(source.get("series_instance_uid") or case.id)) / "organs.nii.gz"
     if not image.is_file() or not organs.is_file():
         return None
-    return image, organs
+    return image, organs, organs.with_name("lesions.nii.gz")
 
 
 def _optional_float(value) -> float | None:
@@ -194,3 +196,42 @@ def patient_name(case) -> str:
 
 def group_key(case) -> str:
     return patient_token(case)
+
+
+def saved_pairs(needles: tuple[str, ...] = ()) -> list[SavedPair]:
+    """Follow-up pairs already stored in tracking.json. A needle keeps matching patients."""
+    grouped: dict[str, list] = {}
+    cancers: dict[str, str] = {}
+    for case in _opened_cases():
+        grouped.setdefault(group_key(case), []).append(case)
+        cancers[group_key(case)] = case.cancer
+    rows: list[SavedPair] = []
+    for token, cases in grouped.items():
+        name = patient_name(cases[0])
+        if needles and not any(needle.lower() in name.lower() for needle in needles):
+            continue
+        tracking = load_tracking(token)
+        if not tracking:
+            continue
+        rows.extend(pairs_for_patient(name, cancers[token], cases, tracking))
+    return rows
+
+
+def _opened_cases() -> list:
+    from app.db import SessionLocal
+    from app.oncometra_models import WorkspaceCase, WorkspaceProject
+    from sqlalchemy import select
+
+    class Opened:
+        def __init__(self, case, cancer: str):
+            self.id = case.id
+            self.project_id = case.project_id
+            self.patient_id = case.patient_id
+            self.modality = case.modality
+            self.created_at = case.created_at
+            self.source = dict(case.source or {})
+            self.cancer = cancer
+
+    with SessionLocal() as db:
+        projects = {project.id: project.cancer_origin or "" for project in db.scalars(select(WorkspaceProject))}
+        return [Opened(case, projects.get(case.project_id, "")) for case in db.scalars(select(WorkspaceCase))]

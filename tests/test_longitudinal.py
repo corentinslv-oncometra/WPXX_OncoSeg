@@ -16,6 +16,12 @@ def test_registration_scores_are_removed_for_a_reader_bundle():
     bundle = {"dates": [{"alignment": {"organ": "liver", "dice": 0.98, "hd95_mm": 0.6, "method": "unigradicon"}}]}
     without_registration_scores(bundle)
     assert bundle["dates"][0]["alignment"] == {"organ": "liver"}
+    several = {"dates": [{"alignment": [
+        {"organ": "lung", "dice": 0.9, "hd95_mm": 2.0, "method": "pipeline"},
+        {"organ": "kidney_left", "dice": 0.7, "hd95_mm": 4.0},
+    ]}]}
+    without_registration_scores(several)
+    assert several["dates"][0]["alignment"] == [{"organ": "lung"}, {"organ": "kidney_left"}]
 
 
 def test_a_registered_shift_maps_each_date_onto_the_same_z():

@@ -24,12 +24,18 @@ function escapeText(value) {
 }
 
 function alignmentText(alignment) {
-  if (!alignment || alignment.dice == null) return '';
-  const names = {lung: 'poumon', liver: 'foie', organs: 'organes'};
-  const organ = names[alignment.organ] || 'organes';
-  const dice = Number(alignment.dice).toFixed(2).replace('.', ',');
-  const distance = alignment.hd95_mm == null ? '—' : `${Number(alignment.hd95_mm).toFixed(1).replace('.', ',')} mm`;
-  return `Dice ${organ} ${dice} · HD95 ${distance}`;
+  const names = {
+    lung: 'poumon', liver: 'foie', organs: 'organes', spleen: 'rate', pancreas: 'pancréas',
+    kidney_left: 'rein gauche', kidney_right: 'rein droit', stomach: 'estomac', colon: 'côlon',
+  };
+  const rows = Array.isArray(alignment) ? alignment : (alignment ? [alignment] : []);
+  return rows.map((row) => {
+    if (!row || row.dice == null) return '';
+    const organ = names[row.organ] || String(row.organ || 'organes').replaceAll('_', ' ');
+    const dice = Number(row.dice).toFixed(2).replace('.', ',');
+    const distance = row.hd95_mm == null ? '—' : `${Number(row.hd95_mm).toFixed(1).replace('.', ',')} mm`;
+    return `Dice ${organ} ${dice} · HD95 ${distance}`;
+  }).filter(Boolean).join(' · ');
 }
 
 export function createLongitudinal({view, inspector, windowing, loadVolume, loadLabels, onChange, onRenumber, onError}) {

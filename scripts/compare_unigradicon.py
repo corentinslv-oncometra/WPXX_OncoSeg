@@ -17,8 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.services.lesion_tracking import LesionTrackingError
 from app.services.storage import DATA_ROOT
 from app.services.unigradicon_compare import (
-    SavedPair, group_key, load_tracking, pairs_for_patient, patient_name,
-    register_command, warp_command, work_dir, write_cancer_mask, measure_warp,
+    SavedPair, register_command, saved_pairs, warp_command, work_dir, write_cancer_mask, measure_warp,
 )
 
 
@@ -32,7 +31,7 @@ def main() -> None:
     parser.add_argument("--force", action="store_true", help="Relance uniGradICON même si le masque déformé est déjà là.")
     parser.add_argument("--dry-run", action="store_true", help="Affiche les paires sans lancer uniGradICON.")
     args = parser.parse_args()
-    pairs = _load_pairs(tuple(args.patient))
+    pairs = saved_pairs(tuple(args.patient))
     if not pairs:
         print("Aucune paire enregistrée ne correspond.")
         return
@@ -91,44 +90,6 @@ def _run(command: list[str], timeout: int) -> None:
         detail = (completed.stderr or completed.stdout or "").strip().splitlines()
         tail = detail[-1] if detail else f"code {completed.returncode}"
         raise OSError(tail)
-
-
-def _load_pairs(needles: tuple[str, ...]) -> list[SavedPair]:
-    grouped: dict[str, list] = {}
-    cancers: dict[str, str] = {}
-    for case in _opened_cases():
-        grouped.setdefault(group_key(case), []).append(case)
-        cancers[group_key(case)] = case.cancer
-    rows: list[SavedPair] = []
-    for token, cases in grouped.items():
-        name = patient_name(cases[0])
-        if needles and not any(needle.lower() in name.lower() for needle in needles):
-            continue
-        tracking = load_tracking(token)
-        if not tracking:
-            continue
-        rows.extend(pairs_for_patient(name, cancers[token], cases, tracking))
-    return rows
-
-
-def _opened_cases() -> list:
-    from app.db import SessionLocal
-    from app.oncometra_models import WorkspaceCase, WorkspaceProject
-    from sqlalchemy import select
-
-    class Opened:
-        def __init__(self, case, cancer: str):
-            self.id = case.id
-            self.project_id = case.project_id
-            self.patient_id = case.patient_id
-            self.modality = case.modality
-            self.created_at = case.created_at
-            self.source = dict(case.source or {})
-            self.cancer = cancer
-
-    with SessionLocal() as db:
-        projects = {project.id: project.cancer_origin or "" for project in db.scalars(select(WorkspaceProject))}
-        return [Opened(case, projects.get(case.project_id, "")) for case in db.scalars(select(WorkspaceCase))]
 
 
 def _heading(pair: SavedPair) -> str:

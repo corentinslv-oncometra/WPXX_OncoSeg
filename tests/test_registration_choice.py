@@ -132,6 +132,45 @@ def test_both_commands_use_the_cancer_masks_and_the_local_weights(tmp_path, monk
     assert commands[2][commands[2].index("--moving") + 1].endswith("moving-labels.nii.gz")
 
 
+def test_a_lesion_is_warped_by_the_organ_that_covers_it(tmp_path):
+    shape = (8, 8, 8)
+    organs = np.zeros(shape, np.int32)
+    organs[:, :, :4] = 5
+    organs[:, :, 4:] = 3
+    lesions = np.zeros(shape, np.uint16)
+    lesions[2, 2, 1] = 1
+    lesions[2, 2, 6] = 2
+    fixed = _exam("t0", organs, lesions)
+    moving = _exam("t1", organs, lesions)
+    registrar = BestOrganRegistrar(work_root=tmp_path, register_exe=tmp_path / "absent.exe")
+    seen = []
+
+    def warp_one(_fixed, _moving, labels):
+        seen.append(registrar.organ)
+        registrar._last_agreement = OrganAgreement("t1", "t0", registrar.organ, 0.8, 1.0, PIPELINE)
+        registrar.chosen_method = PIPELINE
+        return np.asarray(labels, dtype=np.uint16)
+
+    registrar._warp_one = warp_one
+    warped = registrar.warp_labels(fixed, moving, lesions)
+    assert seen == ["kidney_left", "liver"]
+    assert set(int(value) for value in np.unique(warped)) == {0, 1, 2}
+    assert [item.organ for item in registrar.agreements] == ["kidney_left", "liver"]
+
+
+def test_the_organ_with_more_lesion_voxels_owns_the_lesion():
+    from app.services.lesion_tracking import split_lesions_by_organ
+
+    organs = np.zeros((6, 4, 4), np.int32)
+    organs[:2] = 5
+    organs[2:] = 10
+    lesion = np.zeros(organs.shape, np.uint16)
+    lesion[:5, 1, 1] = 1
+    groups = split_lesions_by_organ(lesion, organs, "liver")
+    assert list(groups) == ["lung"]
+    assert int(groups["lung"].sum()) == 5
+
+
 def test_suivre_asks_the_registrar_that_compares_both_warps(monkeypatch):
     captured = {}
 

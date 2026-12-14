@@ -17,3 +17,4 @@ demo-cases/*/archive-index.json
 demo-cases/*/source-*.nii.gz
 graphify-out/
 network_weights/
+tools/elastix/

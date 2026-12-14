@@ -28,6 +28,13 @@ logger = logging.getLogger(__name__)
 # TotalSegmentator task "total": liver is label 5, the five lung lobes are 10 to 14.
 TOTAL_LIVER_LABEL = 5
 LUNG_LABELS = (10, 11, 12, 13, 14)
+# TotalSegmentator "total" ids. Lung lobes share one registration organ.
+_ORGAN_NAME_BY_LABEL = {
+    1: "spleen", 2: "kidney_right", 3: "kidney_left", 4: "gallbladder", 5: "liver",
+    6: "stomach", 7: "pancreas", 8: "adrenal_gland_right", 9: "adrenal_gland_left",
+    15: "esophagus", 16: "trachea", 17: "thyroid_gland", 18: "small_bowel", 19: "duodenum",
+    20: "colon", 21: "urinary_bladder", 22: "prostate", 51: "heart", 90: "brain",
+}
 MIN_VOXELS = 4
 DILATION_MM = 3.0
 SIGMA_MM = 15.0
@@ -271,8 +278,7 @@ def track(
             sigma_mm, max_distance_mm, min_dice, frame_shift, organ,
         )
         records.extend(born)
-        if agreement is not None:
-            alignments.append(agreement)
+        alignments.extend(agreement or [])
         previous = exam
     if report is not None:
         report(92, "Écriture du suivi…")
@@ -577,7 +583,7 @@ def _carry(exam, fixed, catalog, registrar, liver_labels, min_voxels, dilation_m
     local_ids = _positive_ids(local)
     if not local_ids:
         born = _missing_records(exam.time_id, catalog, set())
-        return official, born, _frame_shift(born, frame_shift), None
+        return official, born, _frame_shift(born, frame_shift), []
     try:
         warped = registrar.warp_labels(fixed, exam, local)
     except LesionTrackingError:
@@ -743,28 +749,80 @@ def organ_agreement(
     return OrganAgreement(time_id, fixed_time_id, kind, dice(fixed_mask, moving_mask), distance)
 
 
-def _agreement_after_warp(exam: Exam, fixed: Exam, registrar, organ: str) -> OrganAgreement | None:
+def _agreement_after_warp(exam: Exam, fixed: Exam, registrar, organ: str) -> list[OrganAgreement]:
+    stored = getattr(registrar, "agreements", None)
+    if stored is not None:
+        return [item for item in stored if item is not None]
     resampler = getattr(registrar, "resample_with_last", None)
     if resampler is None:
-        return None
+        return []
     try:
         warped = resampler(fixed, exam, np.asarray(exam.organs))
     except Exception:
         logger.exception("Organ overlap was not measured for %s", exam.time_id)
-        return None
+        return []
     agreement = organ_agreement(exam.time_id, fixed.time_id, fixed.organs, warped, fixed.spacing_mm, organ)
     method = str(getattr(registrar, "chosen_method", "") or "")
     if agreement is not None and method:
         agreement = replace(agreement, method=method)
-    return agreement
+    return [] if agreement is None else [agreement]
+
+
+def registration_organ(label_id: int) -> str | None:
+    """Organ used to register a lesion voxel. The five lung lobes count as one organ."""
+    if int(label_id) in LUNG_LABELS:
+        return "lung"
+    return _ORGAN_NAME_BY_LABEL.get(int(label_id))
+
+
+def split_lesions_by_organ(labels: np.ndarray, organs: np.ndarray, fallback: str = "") -> dict[str, np.ndarray]:
+    """One label image per organ that contains a lesion. The largest overlap wins a shared lesion."""
+    labels = np.asarray(labels)
+    organs = np.asarray(organs)
+    groups: dict[str, np.ndarray] = {}
+    for lesion_id in np.unique(labels):
+        if int(lesion_id) <= 0:
+            continue
+        lesion = labels == lesion_id
+        organ = _organ_covering(lesion, organs, fallback)
+        part = groups.get(organ)
+        if part is None:
+            part = np.zeros(labels.shape, np.uint16)
+            groups[organ] = part
+        part[lesion] = np.uint16(lesion_id)
+    return groups
+
+
+def _organ_covering(lesion: np.ndarray, organs: np.ndarray, fallback: str) -> str:
+    present = np.asarray(organs)[lesion]
+    present = present[present > 0]
+    if present.size == 0:
+        return fallback or "organs"
+    counts: dict[str, int] = {}
+    for label_id, count in zip(*np.unique(present, return_counts=True)):
+        organ = registration_organ(int(label_id))
+        if organ is None:
+            continue
+        counts[organ] = counts.get(organ, 0) + int(count)
+    if not counts:
+        return fallback or "organs"
+    return max(counts, key=counts.get)
+
+
+def _labels_for_organ(kind: str) -> tuple[int, ...] | None:
+    if kind == "lung":
+        return LUNG_LABELS
+    if kind == "liver":
+        return (TOTAL_LIVER_LABEL,)
+    found = tuple(label for label, name in _ORGAN_NAME_BY_LABEL.items() if name == kind)
+    return found or None
 
 
 def _target_mask(organs: np.ndarray, kind: str) -> np.ndarray:
     labels = np.asarray(organs)
-    if kind == "liver":
-        return labels == TOTAL_LIVER_LABEL
-    if kind == "lung":
-        return np.isin(labels, LUNG_LABELS)
+    chosen = _labels_for_organ(kind)
+    if chosen is not None:
+        return np.isin(labels, chosen) if kind != "liver" else labels == TOTAL_LIVER_LABEL
     return labels > 0
 
 
@@ -846,7 +904,10 @@ def _cancer_organ_mask(exam: Exam, organ: str, liver_labels: tuple[int, ...]) ->
     elif organ == "liver":
         mask = np.isin(labels, liver_labels)
     else:
-        return None
+        chosen = _labels_for_organ(organ)
+        if chosen is None:
+            return None
+        mask = np.isin(labels, chosen)
     if not np.any(mask):
         return None
     return mask

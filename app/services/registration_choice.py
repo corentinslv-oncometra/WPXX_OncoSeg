@@ -1,9 +1,9 @@
-"""Pick the organ registration that overlaps the previous exam more closely.
+"""Pick, for each organ that contains a lesion, the warp that overlaps it best.
 
-Suivre runs the existing affine-and-demons warp and uniGradICON on the same
-pair. Higher Dice on the cancer organ wins. The same Dice, at the two decimals
-stored by the follow-up, keeps the smaller Hausdorff 95. Equal scores keep the
-pipeline warp. Lesion numbering is unchanged: it receives only the winning warp.
+Suivre runs the affine-and-demons pipeline and uniGradICON on that organ alone.
+Higher Dice wins. The same Dice, at the two decimals stored by the follow-up,
+keeps the smaller Hausdorff 95. Equal scores keep the pipeline warp. A lesion
+is moved by the warp of the organ that covers it, and numbering is unchanged.
 """
 
 from __future__ import annotations
@@ -11,13 +11,15 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import SimpleITK as sitk
 
 from app.services.lesion_tracking import (
-    Exam, LesionTrackingError, OrganAgreement, SimpleItkAnatomyRegistrar, _sitk_image, organ_agreement,
+    Exam, LesionTrackingError, OrganAgreement, SimpleItkAnatomyRegistrar, _cancer_organ_mask, _sitk_image,
+    organ_agreement, split_lesions_by_organ,
 )
 from app.services.storage import DATA_ROOT
 from app.services.unigradicon_compare import _safe, register_command, warp_command, write_cancer_mask
@@ -26,6 +28,15 @@ logger = logging.getLogger(__name__)
 
 PIPELINE = "pipeline"
 UNIGRADICON = "unigradicon"
+
+
+def _organ_phrase(organ: str) -> str:
+    names = {
+        "lung": "des poumons", "liver": "du foie", "spleen": "de la rate", "pancreas": "du pancréas",
+        "kidney_left": "du rein gauche", "kidney_right": "du rein droit", "stomach": "de l’estomac",
+        "colon": "du côlon", "heart": "du cœur", "brain": "du cerveau",
+    }
+    return names.get(organ, "de l’organe")
 
 
 def better_registration(candidate: OrganAgreement | None, current: OrganAgreement | None) -> bool:
@@ -79,8 +90,33 @@ class BestOrganRegistrar:
         self._transform: Path | None = None
 
     def warp_labels(self, fixed: Exam, moving: Exam, labels: np.ndarray) -> np.ndarray:
+        """Warp each lesion with the organ that contains it. Organs without a lesion stay put."""
+        groups = split_lesions_by_organ(labels, moving.organs, self.organ)
+        self.agreements = []
+        if not groups:
+            return self._warp_one(fixed, moving, labels)
+        canvas = np.zeros(np.asarray(labels).shape, np.uint16)
+        for organ in sorted(groups):
+            self.organ = organ
+            piece = np.asarray(self._warp_one(fixed, moving, groups[organ]), dtype=np.uint16)
+            free = canvas == 0
+            canvas[free] = piece[free]
+            if self._last_agreement is not None:
+                self.agreements.append(self._last_agreement)
+        return canvas
+
+    def _warp_one(self, fixed: Exam, moving: Exam, labels: np.ndarray) -> np.ndarray:
+        self._last_agreement = None
+        if self.organ and self.organ != "organs":
+            liver_labels = getattr(self._pipeline, "liver_labels", (5,))
+            if _cancer_organ_mask(fixed, self.organ, liver_labels) is None or _cancer_organ_mask(moving, self.organ, liver_labels) is None:
+                self.chosen_method = PIPELINE
+                self._pair = (fixed, moving)
+                self._transform = None
+                return np.asarray(labels, dtype=np.uint16)
         self._pipeline.organ = self.organ
-        self._note(f"Recalage de la pipeline, {moving.time_id} sur {fixed.time_id}…")
+        phrase = _organ_phrase(self.organ)
+        self._note(f"Recalage {phrase} par la pipeline, {moving.time_id} sur {fixed.time_id}…")
         pipeline_labels = self._pipeline.warp_labels(fixed, moving, labels)
         pipeline_organs = self._pipeline.resample_with_last(fixed, moving, np.asarray(moving.organs))
         pipeline_score = organ_agreement(
@@ -91,7 +127,7 @@ class BestOrganRegistrar:
         self.chosen_method = PIPELINE
         self._chosen_organs = pipeline_organs
         try:
-            self._note(f"Recalage uniGradICON, {moving.time_id} sur {fixed.time_id}…")
+            self._note(f"Recalage {phrase} par uniGradICON, {moving.time_id} sur {fixed.time_id}…")
             icon_labels, icon_organs, transform = self._run_unigradicon(fixed, moving, labels)
             icon_score = organ_agreement(
                 moving.time_id, fixed.time_id, fixed.organs, icon_organs, fixed.spacing_mm, self.organ,
@@ -99,7 +135,7 @@ class BestOrganRegistrar:
         except (LesionTrackingError, OSError, subprocess.TimeoutExpired) as error:
             logger.warning("uniGradICON non retenu pour %s : %s", moving.time_id, error)
             self._note(f"uniGradICON indisponible pour {moving.time_id}. La pipeline est conservée.")
-            return pipeline_labels
+            return self._keep(pipeline_labels, pipeline_score)
         logger.info(
             "Recalage %s : pipeline %s, uniGradICON %s",
             moving.time_id, _score_text(pipeline_score), _score_text(icon_score),
@@ -109,9 +145,15 @@ class BestOrganRegistrar:
             self._chosen_organs = icon_organs
             self._transform = transform
             self._note(f"uniGradICON retenu pour {moving.time_id}.")
-            return icon_labels
+            return self._keep(icon_labels, icon_score)
         self._note(f"Pipeline retenue pour {moving.time_id}.")
-        return pipeline_labels
+        return self._keep(pipeline_labels, pipeline_score)
+
+    def _keep(self, labels: np.ndarray, agreement: OrganAgreement | None) -> np.ndarray:
+        if agreement is not None and self.chosen_method:
+            agreement = replace(agreement, method=self.chosen_method)
+        self._last_agreement = agreement
+        return labels
 
     def resample_with_last(self, fixed: Exam, moving: Exam, labels: np.ndarray) -> np.ndarray:
         """Resample another mask with the warp that was kept for this pair."""
@@ -128,7 +170,7 @@ class BestOrganRegistrar:
     def _run_unigradicon(self, fixed: Exam, moving: Exam, labels: np.ndarray):
         if not self._register_exe.is_file() or not self._warp_exe.is_file():
             raise OSError("uniGradICON n’est pas installé à côté du projet.")
-        folder = self.work_root / _safe(f"{fixed.time_id}__{moving.time_id}")
+        folder = self._work_folder(fixed, moving)
         folder.mkdir(parents=True, exist_ok=True)
         fixed_image = folder / "fixed.nii.gz"
         moving_image = folder / "moving.nii.gz"
@@ -155,8 +197,12 @@ class BestOrganRegistrar:
         _run(warp_command(str(self._warp_exe), fixed_image, moving_labels, transform, warped_labels), self._timeout)
         return _read_labels(warped_labels, fixed), _read_labels(warped_organs, fixed), transform
 
+    def _work_folder(self, fixed: Exam, moving: Exam) -> Path:
+        organ = self.organ or "organs"
+        return self.work_root / _safe(f"{fixed.time_id}__{moving.time_id}__{organ}")
+
     def _warp_mask(self, fixed: Exam, moving: Exam, labels: np.ndarray, transform: Path) -> Path:
-        folder = self.work_root / _safe(f"{fixed.time_id}__{moving.time_id}")
+        folder = self._work_folder(fixed, moving)
         source = folder / "resample-labels.nii.gz"
         dest = folder / "resample-warped.nii.gz"
         _write(np.asarray(labels, dtype=np.uint16), moving, source)

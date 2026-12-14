@@ -127,12 +127,24 @@ def _measure(record: dict | None) -> dict | None:
 def without_registration_scores(bundle: dict) -> dict:
     """Drop Dice and HD95. Those scores stay in tracking.json for the administrator."""
     for date in bundle.get("dates") or []:
-        alignment = date.get("alignment")
-        if isinstance(alignment, dict):
-            date["alignment"] = {
-                key: value for key, value in alignment.items() if key not in {"dice", "hd95_mm", "method"}
-            }
+        date["alignment"] = _hide_registration_scores(date.get("alignment"))
     return bundle
+
+
+def _one_or_many(rows: list):
+    if not rows:
+        return None
+    if len(rows) == 1:
+        return rows[0]
+    return rows
+
+
+def _hide_registration_scores(alignment):
+    if isinstance(alignment, list):
+        return [_hide_registration_scores(item) for item in alignment]
+    if isinstance(alignment, dict):
+        return {key: value for key, value in alignment.items() if key not in {"dice", "hd95_mm", "method"}}
+    return alignment
 
 
 def longitudinal_bundle(case_id: str) -> dict:
@@ -151,7 +163,10 @@ def longitudinal_bundle(case_id: str) -> dict:
     if _missing_registration(records):
         raise LongitudinalError("Le suivi enregistré n’a pas de position recalée.")
     timeline = {row["label"]: row for row in patient_timeline(case_id)}
-    alignments = {str(item.get("time_id")): item for item in payload.get("alignments") or [] if item.get("time_id")}
+    alignments: dict[str, list] = {}
+    for item in payload.get("alignments") or []:
+        if isinstance(item, dict) and item.get("time_id"):
+            alignments.setdefault(str(item["time_id"]), []).append(item)
     dates = []
     for time_id in times:
         row = timeline.get(time_id)
@@ -172,7 +187,7 @@ def longitudinal_bundle(case_id: str) -> dict:
             "time_id": time_id,
             "shift_mm": registered_shift(centers),
             "lesions": centers,
-            "alignment": alignments.get(time_id),
+            "alignment": _one_or_many(alignments.get(time_id) or []),
         })
     if not dates:
         raise LongitudinalError("Le suivi existe, mais aucune image de ces examens n’est disponible.")
