@@ -457,7 +457,8 @@ function lesionCard(row, dates, selectedId) {
       const note = measure && measure.status && measure.status !== 'disparue' ? escapeText(measure.status) : 'Absente';
       return `<section class="lesion-when"><h3>${title}</h3><p>${note}</p></section>`;
     }
-    return `<section class="lesion-when"><h3>${title} · ${escapeText(measure.status || '—')}</h3><dl><dt>Volume</dt><dd>${formatVolume(measure.volume_cm3)} cm³</dd><dt>Grand axe</dt><dd>${formatMm(measure.long_axis_3d_mm)}</dd><dt>Axe axial</dt><dd>${formatMm(measure.long_axis_axial_mm)}</dd><dt>HU moyen</dt><dd>${formatHu(measure.hu_mean)}</dd></dl></section>`;
+    const seat = measure.seat ? escapeText(measure.seat) : '—';
+    return `<section class="lesion-when"><h3>${title} · ${escapeText(measure.status || '—')}</h3><p class="lesion-seat">Siège : ${seat}</p><dl><dt>Volume</dt><dd>${formatVolume(measure.volume_cm3)} cm³</dd><dt>Grand axe</dt><dd>${formatMm(measure.long_axis_3d_mm)}</dd><dt>Axe axial</dt><dd>${formatMm(measure.long_axis_axial_mm)}</dd><dt>HU moyen</dt><dd>${formatHu(measure.hu_mean)}</dd></dl></section>`;
   }).join('');
   const link = lineage(row);
   return `<article class="lesion-card${selectedId === row.lesion_id ? ' is-selected' : ''}" data-lesion="${row.lesion_id}" aria-pressed="${selectedId === row.lesion_id}" style="border-color:rgb(${color.join(',')})"><header><span class="long-swatch" style="background:rgb(${color.join(',')})"></span><label class="lesion-number">N<input type="number" min="1" max="65535" step="1" value="${row.lesion_id}" data-lesion="${row.lesion_id}" aria-label="Numéro de N${row.lesion_id} pour toutes les dates" title="Ce numéro vaut pour toutes les dates"></label>${link ? `<span>${link}</span>` : ''}<span class="delta">${formatDelta(row.delta_percent)}</span></header>${blocks}</article>`;

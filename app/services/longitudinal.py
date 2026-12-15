@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import numpy as np
 import SimpleITK as sitk
+from scipy.ndimage import distance_transform_edt
 
 from app.services.lesion_followup import followup_running, patient_timeline, tracking_folder
 from app.services.lesion_tracking import LesionTrackingError, _safe_name
@@ -121,7 +123,189 @@ def _measure(record: dict | None) -> dict | None:
         "long_axis_3d_mm": None if absent else record.get("long_axis_3d_mm"),
         "long_axis_axial_mm": None if absent else record.get("long_axis_axial_mm"),
         "hu_mean": None if absent else record.get("hu_mean"),
+        "seat": None if absent else (record.get("seat") or None),
     }
+
+
+# TotalSegmentator "total" ids. Lung lobes stay separate: the seat is a place, not a registration organ.
+_LIVER_LABEL = 5
+_LUNG_LOBE_LABELS = frozenset({10, 11, 12, 13, 14})
+_SEAT_NAMES = {
+    1: "Rate", 2: "Rein droit", 3: "Rein gauche", 4: "Vésicule", 5: "Foie",
+    6: "Estomac", 7: "Pancréas", 8: "Surrénale droite", 9: "Surrénale gauche",
+    10: "Lobe supérieur gauche", 11: "Lobe inférieur gauche", 12: "Lobe supérieur droit",
+    13: "Lobe moyen droit", 14: "Lobe inférieur droit",
+    15: "Œsophage", 16: "Trachée", 17: "Thyroïde", 18: "Intestin grêle", 19: "Duodénum",
+    20: "Côlon", 21: "Vessie", 22: "Prostate", 51: "Cœur", 90: "Cerveau",
+}
+_ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII", 9: "IX"}
+
+
+def lesion_seats(labels, organs, spacing_xyz, direction, couinaud: dict | None = None) -> dict[int, str]:
+    """Where each numbered lesion sits: organ, third of that organ, and whether it touches the edge.
+
+    A liver segment number, when the follow-up already stored one, replaces the thirds.
+    A lesion with no organ voxel under it is reported as outside every organ.
+    """
+    labels = np.asarray(labels)
+    organs = np.asarray(organs)
+    spacing = np.asarray(spacing_xyz, dtype=float)
+    if labels.shape != organs.shape or labels.ndim != 3 or spacing.shape != (3,) or np.any(spacing <= 0):
+        return {}
+    direction_m = np.asarray(direction, dtype=float).reshape(3, 3)
+    x_sign = _axis_sign(float(direction_m[0, 0]))
+    z_sign = _axis_sign(float(direction_m[2, 2]))
+    spacing_zyx = (float(spacing[2]), float(spacing[1]), float(spacing[0]))
+    couinaud = couinaud or {}
+    edges: dict[int, tuple] = {}
+    seats = {}
+    for lesion_id in [int(value) for value in np.unique(labels) if int(value) > 0]:
+        lesion = labels == lesion_id
+        present = np.asarray(organs)[lesion]
+        present = present[present > 0]
+        if present.size == 0:
+            seats[lesion_id] = "Hors organe"
+            continue
+        organ_id = int(np.bincount(present.astype(np.int64, copy=False)).argmax())
+        centroid = np.argwhere(lesion).astype(float).mean(axis=0)
+        low, high, peripheral = _organ_edge(organs, organ_id, centroid, spacing_zyx, edges)
+        height = _patient_band(centroid[0], low[0], high[0], z_sign)
+        side = _patient_band(centroid[2], low[2], high[2], x_sign)
+        segment = couinaud.get(lesion_id) if organ_id == _LIVER_LABEL else None
+        seats[lesion_id] = _seat_phrase(_SEAT_NAMES.get(organ_id, "Organe"), organ_id, height, side, peripheral, segment)
+    return seats
+
+
+def _seat_phrase(name: str, organ_id: int, height: int, side: int, peripheral: bool, segment: int | None) -> str:
+    if segment and organ_id == _LIVER_LABEL:
+        phrase = f"{name}, segment {_ROMAN.get(int(segment), str(int(segment)))}"
+    elif organ_id in _LUNG_LOBE_LABELS:
+        phrase = name if height == 1 else f"{name}, pôle {'supérieur' if height == 2 else 'inférieur'}"
+    else:
+        height_word = {0: "inférieure", 2: "supérieure"}.get(height)
+        side_word = {0: "droite", 2: "gauche"}.get(side)
+        if height_word and side_word:
+            phrase = f"{name}, partie {height_word} {side_word}"
+        elif height_word:
+            phrase = f"{name}, pôle {'supérieur' if height == 2 else 'inférieur'}"
+        elif side_word:
+            phrase = f"{name}, partie {side_word}"
+        else:
+            phrase = name
+    if peripheral:
+        phrase = f"{phrase}, périphérique"
+    return phrase
+
+
+def _organ_edge(organs, organ_id: int, centroid, spacing_zyx, cache: dict) -> tuple:
+    """Bounding box of one organ and whether this point lies near its surface."""
+    stored = cache.get(organ_id)
+    if stored is None:
+        coords = np.argwhere(np.asarray(organs) == organ_id)
+        low = coords.min(axis=0).astype(float)
+        high = coords.max(axis=0).astype(float)
+        crop_low = coords.min(axis=0)
+        crop_high = coords.max(axis=0) + 1
+        slices = tuple(slice(int(crop_low[axis]), int(crop_high[axis])) for axis in range(3))
+        # A one-voxel shell of background keeps the organ surface at a real distance.
+        shell = np.pad(np.asarray(organs)[slices] == organ_id, 1, constant_values=False)
+        dist = distance_transform_edt(shell, sampling=spacing_zyx)
+        extents = (high - low) * np.asarray(spacing_zyx, dtype=float)
+        positive = extents[extents > 0]
+        span = float(positive.min()) if positive.size else 0.0
+        stored = (low, high, crop_low, dist, span)
+        cache[organ_id] = stored
+    low, high, crop_low, dist, span = stored
+    local = np.clip(np.rint(centroid - crop_low).astype(int) + 1, 0, np.array(dist.shape) - 1)
+    depth = float(dist[int(local[0]), int(local[1]), int(local[2])])
+    return low, high, depth <= max(2.0, 0.18 * span)
+
+
+def _patient_band(index_value: float, low: float, high: float, sign: float) -> int:
+    """0 is the negative patient side (right or inferior), 2 the positive side, 1 the middle third."""
+    if sign == 0.0:
+        return 1
+    span = float(high) - float(low)
+    if span <= 1e-6:
+        return 1
+    fraction = min(1.0, max(0.0, (float(index_value) - float(low)) / span))
+    if sign < 0:
+        fraction = 1.0 - fraction
+    if fraction < 1.0 / 3.0:
+        return 0
+    if fraction < 2.0 / 3.0:
+        return 1
+    return 2
+
+
+def _axis_sign(component: float) -> float:
+    if abs(component) < 0.5:
+        return 0.0
+    return 1.0 if component > 0 else -1.0
+
+
+def _with_seats(records: list[dict], seats: dict[tuple[str, int], str]) -> list[dict]:
+    if not seats:
+        return records
+    stamped = []
+    for record in records:
+        item = dict(record)
+        text = seats.get((str(record.get("time_id")), int(record.get("lesion_id") or 0)))
+        if text:
+            item["seat"] = text
+        stamped.append(item)
+    return stamped
+
+
+def _remember_seats(seats: dict, time_id: str, labels, row: dict, geometry: dict, recorded: list[dict]) -> None:
+    """Add this date's seats. A missing or foreign organ mask leaves the line blank."""
+    try:
+        organs = _read_aligned_mask(_organs_path(row), geometry)
+    except (OSError, RuntimeError):
+        return
+    if organs is None or organs.shape != labels.shape:
+        return
+    couinaud = {}
+    for record in recorded:
+        value = record.get("couinaud")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            couinaud[int(record["lesion_id"])] = value
+    for lesion_id, text in lesion_seats(labels, organs, geometry["spacing_xyz"], geometry["direction"], couinaud).items():
+        seats[(time_id, lesion_id)] = text
+
+
+def _organs_path(row: dict) -> Path | None:
+    from app.services.exam_autoseg import series_result_dir
+
+    uid = str(row.get("series_uid") or "").strip()
+    if uid:
+        stored = series_result_dir(uid) / "organs.nii.gz"
+        if stored.is_file():
+            return stored
+    image = row.get("image")
+    if image:
+        sibling = Path(image).with_name("organs.nii.gz")
+        if sibling.is_file():
+            return sibling
+    return None
+
+
+def _read_aligned_mask(path: Path | None, geometry: dict) -> np.ndarray | None:
+    """Read a mask that shares this exam's grid. A foreign grid is left unread."""
+    if path is None or not path.is_file():
+        return None
+    reader = sitk.ImageFileReader()
+    reader.SetFileName(str(path))
+    reader.ReadImageInformation()
+    same = (
+        [int(value) for value in reader.GetSize()] == list(geometry["size_xyz"])
+        and np.allclose(reader.GetSpacing(), geometry["spacing_xyz"], atol=1e-3)
+        and np.allclose(reader.GetOrigin(), geometry["origin_xyz"], atol=1e-2)
+        and np.allclose(reader.GetDirection(), geometry["direction"], atol=1e-4)
+    )
+    if not same:
+        return None
+    return np.rint(sitk.GetArrayFromImage(sitk.ReadImage(str(path)))).astype(np.int32)
 
 
 def without_registration_scores(bundle: dict) -> dict:
@@ -167,6 +351,7 @@ def longitudinal_bundle(case_id: str) -> dict:
     for item in payload.get("alignments") or []:
         if isinstance(item, dict) and item.get("time_id"):
             alignments.setdefault(str(item["time_id"]), []).append(item)
+    seats: dict[tuple[str, int], str] = {}
     dates = []
     for time_id in times:
         row = timeline.get(time_id)
@@ -176,6 +361,8 @@ def longitudinal_bundle(case_id: str) -> dict:
         labels = _read_labels(folder / f"{_safe_name(time_id)}.nii.gz")
         centers = lesion_centers(labels, geometry["origin_xyz"], geometry["spacing_xyz"], geometry["direction"]) if labels is not None else []
         recorded = [record for record in records if record.get("time_id") == time_id]
+        if labels is not None:
+            _remember_seats(seats, time_id, labels, row, geometry, recorded)
         by_id = {int(record["lesion_id"]): record for record in recorded}
         for center in centers:
             stored = by_id.get(center["lesion_id"]) or {}
@@ -194,7 +381,7 @@ def longitudinal_bundle(case_id: str) -> dict:
     return {
         "baseline": payload.get("baseline") or dates[0]["time_id"],
         "dates": dates,
-        "rows": evolution_rows(records, [item["time_id"] for item in dates]),
+        "rows": evolution_rows(_with_seats(records, seats), [item["time_id"] for item in dates]),
     }
 
 

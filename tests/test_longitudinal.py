@@ -8,7 +8,7 @@ import SimpleITK as sitk
 from app.services.lesion_followup import _rank_from_enhancement, followup_lesion_labels, select_followup_cases
 from app.services.longitudinal import (
     NumberSwapRequired, _missing_registration, commit_number_change, evolution_rows, lesion_centers,
-    native_z_mm, registered_shift, slice_for_registered_z, without_registration_scores,
+    lesion_seats, native_z_mm, registered_shift, slice_for_registered_z, without_registration_scores,
 )
 
 
@@ -57,6 +57,40 @@ def test_centers_use_the_middle_axial_slice_and_evolution_uses_the_first_volume(
     assert [row["delta_percent"] for row in own] == [-100.0, 28.1, None]
     assert rows[0]["measures"]["t1"]["status"] == "réponse"
     assert rows[0]["measures"]["t1"]["volume_cm3"] == 1
+    placed = evolution_rows([
+        {"lesion_id": 1, "time_id": "t0", "volume_cm3": 2, "seat": "Foie, pôle supérieur"},
+        {"lesion_id": 1, "time_id": "t1", "status": "disparue", "volume_cm3": 0, "seat": "Foie, pôle supérieur"},
+    ], ["t0", "t1"])
+    assert placed[0]["measures"]["t0"]["seat"] == "Foie, pôle supérieur"
+    assert placed[0]["measures"]["t1"]["seat"] is None
+
+
+def test_a_lesion_seat_names_the_organ_the_third_and_the_edge():
+    organs = np.zeros((70, 24, 70), np.int16)
+    organs[5:65, 4:20, 5:65] = 5
+    labels = np.zeros(organs.shape, np.uint16)
+    labels[50:56, 10:14, 10:16] = 1
+    identity = np.eye(3).ravel()
+    assert lesion_seats(labels, organs, (1, 1, 1), identity)[1] == "Foie, partie supérieure droite"
+    flipped = np.eye(3)
+    flipped[2, 2] = -1
+    assert lesion_seats(labels, organs, (1, 1, 1), flipped.ravel())[1] == "Foie, partie inférieure droite"
+    labels[:] = 0
+    labels[33:37, 10:14, 33:37] = 1
+    assert lesion_seats(labels, organs, (1, 1, 1), identity, {1: 8})[1] == "Foie, segment VIII"
+    organs[:] = 0
+    organs[5:35, 4:20, 5:35] = 12
+    labels[:] = 0
+    labels[18:22, 10:14, 5:8] = 2
+    assert lesion_seats(labels, organs, (1, 1, 1), identity)[2] == "Lobe supérieur droit, périphérique"
+    organs[:] = 0
+    organs[5:65, 4:20, 5:65] = 1
+    labels[:] = 0
+    labels[8:14, 10:14, 30:36] = 3
+    assert lesion_seats(labels, organs, (1, 1, 1), identity)[3] == "Rate, pôle inférieur"
+    labels[:] = 0
+    labels[8:14, 10:14, 30:36] = 4
+    assert lesion_seats(labels, np.zeros_like(organs), (1, 1, 1), identity)[4] == "Hors organe"
 
 
 def _case(path):

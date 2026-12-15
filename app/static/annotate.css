@@ -55,6 +55,7 @@ body.longitudinal-mode #follow-inspector{display:flex}
 .lesion-card .delta{margin-left:auto;font-variant-numeric:tabular-nums}
 .lesion-when{margin-top:8px}
 .lesion-when h3{margin:0 0 4px;font-size:12px;color:#9fb4b8;font-weight:650}
+.lesion-seat{margin:0 0 6px;color:#d5e4e6;font-size:12px;line-height:1.35}
 .lesion-when p{margin:0;color:#8aa;font-size:12px}
 .lesion-when dl{display:grid;grid-template-columns:1fr auto;gap:3px 12px;margin:0;font-size:12px}
 .lesion-when dt{color:#8aa}
