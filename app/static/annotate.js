@@ -31,7 +31,7 @@ const state = {page: "cases", cases: [], id: null, meta: null, volume: null, mas
   editSettings: createEditSettings(), brushHover: null, identity: null,
   selectedNodule: null, jobs: [], runningJobId: null, noduleBoxes: {}, noduleColors: {},
   hiddenNodules: new Set(), displayVersion: 0, organs: null, organColors: {}, organNames: {}, soloOrgan: null, organVisible: true,
-  segmentationFile: false};
+  segmentationFile: false, infoVisible: false, infoNotes: null, infoMask: null, infoRegistered: null, infoStudy: null};
 let identityId = 'reviewer';
 try {identityId = localStorage.getItem('lung-test-identity') || identityId;} catch {}
 const views = [...document.querySelectorAll(".viewport")].map((node) => ({
@@ -144,6 +144,9 @@ async function openCase(id) {
   state.preview = false; state.box = null; state.job = null; state.undo = []; state.brushHover = null;
   state.jobs = []; state.runningJobId = null; state.selectedNodule = null;
   state.organs = null; state.organColors = {}; state.organNames = {}; state.soloOrgan = null;
+  state.infoVisible = false; state.infoNotes = null; state.infoMask = null; state.infoRegistered = null; state.infoStudy = null;
+  const infoButton = $("toggle-info"); if (infoButton) infoButton.classList.remove("active");
+  const infoPanel = $("dataset-info"); if (infoPanel) infoPanel.hidden = true;
   const organHold = $("organ-hold"); if (organHold) organHold.hidden = true;
   state.hiddenNodules = new Set(); state.noduleBoxes = {}; renderNodules();
   $("viewer-empty").hidden = false; $("viewer-empty").querySelector("h2").textContent = "Loading CT volume...";
@@ -584,7 +587,8 @@ function renderView(view) {
   const aiHidden = [...aiLabels].some((label) => state.hiddenNodules.has(label));
   const rasterKey = [state.volume, state.mask, overlay, opacity, low, state.window.width, slice,
     state.preview, targetLabel, state.displayVersion, signX, signY,
-    state.organs, state.soloOrgan, state.organVisible, state.segmentationFile, state.reference, outlineKey];
+    state.organs, state.soloOrgan, state.organVisible, state.segmentationFile, state.reference, outlineKey,
+    state.infoVisible, state.infoMask, state.infoRegistered];
   // Zoom, pan and crosshair changes reuse the raster instead of windowing every voxel again.
   if (!view.rasterKey || rasterKey.some((value, i) => value !== view.rasterKey[i])) {
     source.width = width; source.height = height;
@@ -598,11 +602,13 @@ function renderView(view) {
       let x, y, z; const nativeU = displayX(u), nativeV = displayY(v);
       if (normal === 2) {x = nativeU; y = nativeV; z = slice;} else if (normal === 1) {x = nativeU; y = slice; z = nativeV;} else {x = slice; y = nativeU; z = nativeV;}
       const index = offset(x, y, z), p = (v * width + u) * 4;
-      const value = Math.max(0, Math.min(255, (state.volume[index] - low) * 255 / state.window.width));
+      let value = Math.max(0, Math.min(255, (state.volume[index] - low) * 255 / state.window.width));
+      if (state.infoVisible && state.infoRegistered) value = value * .72 + state.infoRegistered[index] * .28;
       const label = previewLabel(state.mask?.[index] || 0, state.preview && overlay?.[index], targetLabel);
       const showMask = Boolean(label) && !aiLabels.has(label) && !state.hiddenNodules.has(label) && opacity > 0;
       const maskColor = maskColors[label] || [104, 237, 182];
       const organ = state.organs ? state.organs[index] : 0;
+      const infoLabel = state.infoVisible && state.infoMask ? state.infoMask[index] : 0;
       const organIsTumor = organ === 65000;
       const showOrgan = state.organVisible && organ && !organIsTumor && (!state.soloOrgan || organ === state.soloOrgan);
       const showAi = state.organVisible && organIsTumor && !aiHidden && (!state.soloOrgan || state.soloOrgan === 65000);
@@ -620,10 +626,19 @@ function renderView(view) {
         green = value * (1 - organAlpha) + organColor[1] * organAlpha;
         blue = value * (1 - organAlpha) + organColor[2] * organAlpha;
       }
+      if (infoLabel === 3) {
+        const lung = [90, 160, 190];
+        red = red * .65 + lung[0] * .35;
+        green = green * .65 + lung[1] * .35;
+        blue = blue * .65 + lung[2] * .35;
+      }
       pixels.data[p] = red; pixels.data[p + 1] = green; pixels.data[p + 2] = blue;
       pixels.data[p + 3] = 255;
+      if (infoLabel === 1) lesionColor = [245, 176, 66];
+      else if (infoLabel === 2) lesionColor = [168, 120, 230];
       if (lesionColor) {
-        const cover = showMask || (showSeg && !showAi) ? opacity : 1;
+        const infoPoint = infoLabel === 1 || infoLabel === 2;
+        const cover = infoPoint ? 1 : (showMask || (showSeg && !showAi) ? opacity : 1);
         lesionPixels.data[p] = lesionColor[0];
         lesionPixels.data[p + 1] = lesionColor[1];
         lesionPixels.data[p + 2] = lesionColor[2];
@@ -700,6 +715,19 @@ function renderView(view) {
     ctx.restore();
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(view.lesions, left, top, dw, dh);
+  }
+  if (state.infoVisible && state.infoNotes?.points) {
+    ctx.font = "700 13px sans-serif";
+    ctx.textAlign = "left";
+    for (const point of state.infoNotes.points) {
+      if (!point.ijk) continue;
+      const distance = Math.abs(slice - point.ijk[normal]) * state.meta.spacing_xyz[normal];
+      if (distance > 4) continue;
+      const u = displayX(point.ijk[a]);
+      const v = displayY(point.ijk[b]);
+      ctx.fillStyle = point.color || "#f5b042";
+      ctx.fillText(String(point.number), left + (u + .5) * dw / width + 8, top + (v + .5) * dh / height - 6);
+    }
   }
   ctx.strokeStyle = "#77bbd57a"; ctx.lineWidth = .7; ctx.beginPath();
   ctx.moveTo(cx, top); ctx.lineTo(cx, cy - 9); ctx.moveTo(cx, cy + 9); ctx.lineTo(cx, top + dh);
@@ -1145,6 +1173,62 @@ function toggleOverlay() {state.overlay = !state.overlay; $("toggle-overlay").cl
 $("toggle-overlay").addEventListener("click", toggleOverlay);
 function toggleOrgans() {state.organVisible = !state.organVisible; $("toggle-organs").classList.toggle("active", state.organVisible); if (!state.organVisible) {state.soloOrgan = null; const chip = $("organ-hold"); if (chip) chip.hidden = true;} requestRender();}
 $("toggle-organs").addEventListener("click", toggleOrgans);
+function infoText(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"}[character]));
+}
+function paintDatasetInfo(notes) {
+  const list = $("dataset-info-lines");
+  list.innerHTML = (notes?.legend || []).map((line) => {
+    const swatch = line.color ? `<i class="swatch" style="background:${infoText(line.color)}"></i>` : `<i class="swatch" style="background:transparent"></i>`;
+    return `<li>${swatch}<span><b>${infoText(line.label)}</b> ${infoText(line.text)}</span></li>`;
+  }).join("");
+  $("dataset-info").hidden = !state.infoVisible;
+}
+async function loadDatasetInfo(studyId) {
+  const notes = await json(`/api/studies/${studyId}/dataset-info`);
+  if (state.id !== studyId) return;
+  state.infoNotes = notes;
+  state.infoStudy = studyId;
+  state.infoMask = null;
+  state.infoRegistered = null;
+  paintDatasetInfo(notes);
+  if (notes.mask) {
+    const response = await api(`/api/studies/${studyId}/dataset-info/mask`);
+    const labels = new Uint8Array(await response.arrayBuffer());
+    if (state.id === studyId && labels.length === state.volume.length) state.infoMask = labels;
+  }
+  if (notes.registration) {
+    api(`/api/studies/${studyId}/dataset-info/registered`).then(async (response) => {
+      const pixels = new Uint8Array(await response.arrayBuffer());
+      if (state.id !== studyId || pixels.length !== state.volume.length) return;
+      state.infoRegistered = pixels;
+      if (state.infoVisible) requestRender();
+    }).catch(() => {});
+  }
+}
+async function toggleInfo() {
+  const button = $("toggle-info");
+  if (!state.volume) return;
+  if (state.infoVisible) {
+    state.infoVisible = false;
+    button.classList.remove("active");
+    $("dataset-info").hidden = true;
+    requestRender();
+    return;
+  }
+  button.disabled = true;
+  try {
+    if (state.infoStudy !== state.id) await loadDatasetInfo(state.id);
+  } finally {
+    button.disabled = false;
+  }
+  if (!state.infoNotes) return;
+  state.infoVisible = true;
+  button.classList.add("active");
+  paintDatasetInfo(state.infoNotes);
+  requestRender();
+}
+$("toggle-info").addEventListener("click", task(toggleInfo));
 $("toggle-inspector").addEventListener("click", () => {const hidden = $("annotation-layout").classList.toggle("no-inspector"); $("toggle-inspector").setAttribute("aria-expanded", !hidden); requestRender();});
 if (innerWidth <= 760) {$("annotation-layout").classList.add("no-inspector"); $("toggle-inspector").setAttribute("aria-expanded", "false");}
 $("export-mask").addEventListener("click", task(() => openExport(state.id)));

@@ -894,6 +894,47 @@ def study_organs(study_id: UUID, user=Depends(current_user)):
     return payload
 
 
+@app.get("/api/studies/{study_id}/dataset-info")
+def study_dataset_info(study_id: UUID, user=Depends(current_user)):
+    """Points, pair and file list for the dataset folder this exam was opened from."""
+    from app.services.dataset_info import dataset_notes
+    with SessionLocal() as db:
+        _, case = get_assignment(db, study_id, user)
+        source = dict(case.source or {})
+        image_path = image_directory(case) / "image.nii.gz"
+    return dataset_notes(source, image_path)
+
+
+@app.get("/api/studies/{study_id}/dataset-info/mask")
+def study_dataset_mask(study_id: UUID, user=Depends(current_user)):
+    from app.services.dataset_info import dataset_mask
+    with SessionLocal() as db:
+        _, case = get_assignment(db, study_id, user)
+        source = dict(case.source or {})
+        image_path = image_directory(case) / "image.nii.gz"
+    labels = dataset_mask(source, image_path)
+    if labels is None:
+        raise HTTPException(404, "Aucune information à dessiner sur ce scanner.")
+    return Response(content=gzip.compress(np.ascontiguousarray(labels).tobytes(), compresslevel=1),
+                    media_type="application/octet-stream",
+                    headers={"Content-Encoding": "gzip", "Cache-Control": "no-store"})
+
+
+@app.get("/api/studies/{study_id}/dataset-info/registered")
+def study_dataset_registered(study_id: UUID, user=Depends(current_user)):
+    from app.services.dataset_info import dataset_registered
+    with SessionLocal() as db:
+        _, case = get_assignment(db, study_id, user)
+        source = dict(case.source or {})
+        image_path = image_directory(case) / "image.nii.gz"
+    pixels = dataset_registered(source, image_path)
+    if pixels is None:
+        raise HTTPException(404, "Ce suivi n’a pas de recalage fourni avec le dataset.")
+    return Response(content=gzip.compress(np.ascontiguousarray(pixels).tobytes(), compresslevel=1),
+                    media_type="application/octet-stream",
+                    headers={"Content-Encoding": "gzip", "Cache-Control": "no-store"})
+
+
 class DetectionStart(BaseModel):
     device: str = ""
 
