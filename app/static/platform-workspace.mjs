@@ -46,7 +46,7 @@ export function platformWorkspace({state, api, escape, showModal, action, toast,
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') setFiltersOpen(false);
   });
-  const yesNo = value => options([['', 'Unknown'], ['true', 'Yes'], ['false', 'No']], value == null ? '' : String(value));
+  const yesNo = value => options([['', 'Inconnu'], ['true', 'Oui'], ['false', 'Non']], value == null ? '' : String(value));
   const split = value => value.split(',').map(s => s.trim()).filter(Boolean);
   const field = (label, name, value = '', extra = '') => `<label class="form-label">${label}<input name="${name}" value="${escape(value)}" ${extra}></label>`;
   const tri = value => value == null ? 'Unknown' : value ? 'Yes' : 'No';
@@ -67,6 +67,15 @@ export function platformWorkspace({state, api, escape, showModal, action, toast,
     const count = activeFilterCount();
     $('dataset-count').textContent = `${result.total} fiches`;
     $('dataset-rows').innerHTML = datasetRows(result.items);
+    const search = $('dataset-search');
+    if (search && document.activeElement !== search && search.value !== catalog.query) search.value = catalog.query;
+    const filters = $('catalog-filters');
+    if (filters) {
+      for (const field of FILTER_FIELDS) {
+        const input = filters.elements[field.name];
+        if (input) input.value = catalog[field.name] || '';
+      }
+    }
     $('catalog-page').textContent = `Page ${catalog.page} / ${pages}`;
     $('catalog-previous').disabled = catalog.page === 1;
     $('catalog-next').disabled = catalog.page * 50 >= result.total;
@@ -75,7 +84,7 @@ export function platformWorkspace({state, api, escape, showModal, action, toast,
   }
   function mountDatasets(result) {
     const fields = FILTER_FIELDS.map(field => `<label class="filter-field">${escape(field.label)}<select name="${field.name}">${options(field.choices, catalog[field.name])}</select></label>`).join('');
-    $('content').innerHTML = `<div class="page-heading"><div><h1>Datasets exploitables</h1><p>La première vue montre les fiches ouvertes dont l’usage commercial est permis.</p></div><div class="actions"><button data-platform-action="oncoradar-sync">Actualiser depuis OncoRadar</button></div></div>
+    $('content').innerHTML = `<div class="page-heading"><div><h1>Datasets exploitables</h1><p>La première vue montre les fiches ouvertes dont l’usage commercial est permis.</p></div><div class="actions"><button class="primary" type="button" data-platform-action="dataset-new">Ajouter un dataset</button></div></div>
       <div class="catalog-toolbar"><input id="dataset-search" class="catalog-search" type="search" placeholder="Rechercher un dataset" aria-label="Rechercher un dataset" value="${escape(catalog.query)}" autocomplete="off"><div class="filter-anchor" id="filter-anchor"><button type="button" id="filter-toggle" class="filter-toggle" aria-haspopup="dialog" aria-expanded="${catalog.filtersOpen ? 'true' : 'false'}" aria-controls="catalog-filters" aria-label="Filtres">${FILTER_ICON}<span id="filter-count" class="filter-count"></span></button><form id="catalog-filters" class="filter-popover" ${catalog.filtersOpen ? '' : 'hidden'}><div class="filter-popover-head">Filtres</div><div class="filter-popover-body">${fields}</div></form></div></div>
       <section class="table-panel"><div id="dataset-rows"></div>
       <div class="catalog-pagination"><button type="button" id="catalog-previous" data-platform-action="previous">Précédent</button><span id="catalog-page"></span><span id="dataset-count" class="small-note"></span><button type="button" id="catalog-next" data-platform-action="next">Suivant</button></div></section>
@@ -247,28 +256,46 @@ export function platformWorkspace({state, api, escape, showModal, action, toast,
   }
 
   function editDataset(row = null) {
-    const value = row || {name: '', url: '', registry: 'Manual', tumor_types: [], modalities: [], access: 'unknown', commercial_use: 'unknown', license_name: 'Unverified', evidence: []};
-    const form = `<form id="dataset-form"><div class="form-grid">${field('Dataset name', 'name', value.name, 'required maxlength="255"')}${field('Source / registry', 'registry', value.registry, row ? 'disabled' : 'required maxlength="80"')}</div>${field('Source URL', 'url', value.url, 'required type="url"')}
-      <div class="form-grid">${field('Cancer of origin (comma-separated)', 'tumor_types', value.tumor_types.join(', '))}<label class="form-label">Imaging<select name="modalities">${options([['', 'Unverified'], ['CT', 'CT'], ['MR', 'MRI'], ['CT,MR', 'CT and MRI']], value.modalities.join(','))}</select></label></div>
-      <div class="form-grid"><label class="form-label">Access<select name="access">${options([['unknown', 'Unverified'], ['direct', 'Direct download'], ['login', 'Login required'], ['account', 'Account required'], ['request', 'Request access']], value.access)}</select></label><label class="form-label">Commercial use<select name="commercial_use">${options([['unknown', 'Unverified'], ['permitted', 'Permitted (verified by curator)'], ['noncommercial', 'Non-commercial only'], ['permission_required', 'Permission required']], value.commercial_use)}</select></label></div>
-      ${field('License / terms', 'license_name', value.license_name)}${field('License URL', 'license_url', value.license_url, 'type="url"')}
-      <div class="form-grid"><label class="form-label">Longitudinal imaging<select name="longitudinal">${yesNo(value.longitudinal)}</select></label><label class="form-label">Segmentation labels<select name="segmentations">${yesNo(value.segmentations)}</select></label></div>
-      ${row ? `<label class="form-label">Acquisition status<select name="status">${options([['identified', 'Identified'], ['contacted', 'Owners contacted'], ['access_requested', 'Access requested'], ['downloaded', 'Downloaded (declared)']], value.status)}</select></label>` : ''}
+    const value = row || {
+      name: '', url: '', registry: 'Manual', tumor_types: [], modalities: [],
+      access: 'direct', commercial_use: 'permitted', license_name: '', license_url: '',
+      longitudinal: null, segmentations: null, notes: '', evidence: [],
+    };
+    const form = `<form id="dataset-form"><div class="form-grid">${field('Nom du dataset', 'name', value.name, 'required maxlength="255"')}${field('Source', 'registry', value.registry, row ? 'disabled' : 'required maxlength="80"')}</div>${field('Adresse de la source', 'url', value.url, 'required type="url"')}
+      <div class="form-grid">${field('Cancer (séparé par des virgules)', 'tumor_types', value.tumor_types.join(', '))}<label class="form-label">Imagerie<select name="modalities">${options([['', 'Non précisée'], ['CT', 'CT'], ['MR', 'IRM'], ['CT,MR', 'CT et IRM']], value.modalities.join(','))}</select></label></div>
+      <div class="form-grid"><label class="form-label">Accès<select name="access">${options([['direct', 'Accès ouvert'], ['login', 'Connexion requise'], ['account', 'Compte requis'], ['request', 'Demande d’accès'], ['unknown', 'Accès inconnu']], value.access)}</select></label><label class="form-label">Usage commercial<select name="commercial_use">${options([['permitted', 'Usage commercial permis'], ['noncommercial', 'Non commercial'], ['permission_required', 'Permission requise'], ['unknown', 'Licence inconnue']], value.commercial_use)}</select></label></div>
+      ${field('Licence', 'license_name', value.license_name)}${field('Adresse de la licence', 'license_url', value.license_url || '', 'type="url"')}
+      <div class="form-grid"><label class="form-label">Suivi longitudinal<select name="longitudinal">${yesNo(value.longitudinal)}</select></label><label class="form-label">Masques<select name="segmentations">${yesNo(value.segmentations)}</select></label></div>
+      ${row ? `<label class="form-label">Statut<select name="status">${options([['identified', 'Identifié'], ['contacted', 'Propriétaires contactés'], ['access_requested', 'Accès demandé'], ['downloaded', 'Téléchargé']], value.status)}</select></label>` : ''}
       <label class="form-label">Notes<textarea name="notes" rows="3" maxlength="10000">${escape(value.notes || '')}</textarea></label>
-      <details><summary>Source evidence</summary><pre class="protocol">${escape(JSON.stringify(value.evidence, null, 2))}</pre>${field('Field supported by this evidence', 'evidence_field', '')}${field('Evidence URL', 'evidence_url', '', 'type="url"')}<label class="form-label">Quoted source text<textarea name="evidence_quote" rows="2" maxlength="2000"></textarea></label></details><p class="small-note">Curator edits are audited and protected against stale saves. Discovery refreshes never overwrite them.</p><button class="primary">Save dataset</button></form>`;
-    showModal(row ? row.name : 'Add dataset', row ? `${datasetSheet(row)}<details class="ds-curator"><summary>Curator edits</summary>${form}</details>` : form);
+      <details><summary>Preuve dans la source</summary><pre class="protocol">${escape(JSON.stringify(value.evidence || [], null, 2))}</pre>${field('Champ concerné', 'evidence_field', '')}${field('Adresse de la preuve', 'evidence_url', '', 'type="url"')}<label class="form-label">Extrait cité<textarea name="evidence_quote" rows="2" maxlength="2000"></textarea></label></details><p class="small-note">Une fiche ajoutée ici reste dans le catalogue. Une actualisation ultérieure ne remplace pas ces champs.</p><button class="primary">${row ? 'Enregistrer' : 'Ajouter le dataset'}</button></form>`;
+    showModal(row ? row.name : 'Ajouter un dataset', row ? `${datasetSheet(row)}<details class="ds-curator"><summary>Modification</summary>${form}</details>` : form);
     if (row) bindDetailTabs($('modal-body'));
     $('dataset-form').onsubmit = action(async event => {
       event.preventDefault(); const data = Object.fromEntries(new FormData(event.target));
-      const evidence = [...value.evidence];
+      const evidence = [...(value.evidence || [])];
       if (data.evidence_quote) evidence.push({field: data.evidence_field, url: data.evidence_url, quote: data.evidence_quote});
       delete data.evidence_field; delete data.evidence_url; delete data.evidence_quote;
       data.evidence = evidence; data.tumor_types = split(data.tumor_types); data.modalities = split(data.modalities);
       for (const key of ['longitudinal', 'segmentations']) data[key] = data[key] === '' ? null : data[key] === 'true';
       if (row) data.version = row.version;
-      await api(row ? `/api/catalog/${row.id}` : '/api/catalog', data, row ? 'PUT' : 'POST');
-      $('modal').close(); await renderDatasets(); toast('Dataset saved.');
+      const saved = await api(row ? `/api/catalog/${row.id}` : '/api/catalog', data, row ? 'PUT' : 'POST');
+      $('modal').close();
+      if (!row) revealCreated(saved);
+      await renderDatasets();
+      toast(row ? 'Fiche mise à jour.' : 'Dataset ajouté.');
     });
+  }
+
+  function revealCreated(saved) {
+    catalog.page = 1;
+    catalog.query = saved.name || '';
+    const modality = saved.modalities?.length === 1 ? saved.modalities[0] : '';
+    const matches = {commercial_use: saved.commercial_use || '', access: saved.access || '', registry: saved.registry || '', modality};
+    for (const field of FILTER_FIELDS) {
+      if (!catalog[field.name]) continue;
+      if (!(field.name in matches) || catalog[field.name] !== matches[field.name]) catalog[field.name] = '';
+    }
   }
 
   let totalsegTimer;

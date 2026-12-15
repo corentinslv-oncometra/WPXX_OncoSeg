@@ -457,6 +457,63 @@ def test_eligible_catalog_opens_one_cohort_and_reports_gaps(clients):
     assert 'dataset' not in organ
 
 
+def test_deleting_a_cohort_keeps_the_exploitable_dataset(clients):
+    import numpy as np
+    import SimpleITK as sitk
+    admin, reader, _ = clients
+    dataset = add_dataset(admin)
+    _, item = add_cohort(admin, dataset["id"])
+    opened = admin.post(f'/api/catalog/{dataset["id"]}/use')
+    assert opened.status_code == 201, opened.text
+    project_id = opened.json()["project_id"]
+    reader_id = reader.get("/api/auth/me").json()["id"]
+    assert admin.put(f"/api/projects/{project_id}/members/{reader_id}", json={"enabled": True}).status_code == 200
+    case = WorkspaceCase(
+        id=str(uuid4()), project_id=project_id, patient_id="PSEUDONYM-1", modality="CT",
+        source={"source": "Synthetic unit-test fixture", "local_path": "incoming", "local_patient": "217385"},
+    )
+    image = sitk.GetImageFromArray(np.zeros((4, 4, 4), np.int16))
+    image.SetSpacing((1.0, 1.0, 1.0))
+    directory = image_directory(case)
+    directory.mkdir(parents=True)
+    sitk.WriteImage(image, str(directory / "image.nii.gz"))
+    from app.services.cohort_autoseg import _status_path
+    from app.services.lesion_followup import _tracking_dir, patient_token
+    tracking = _tracking_dir(patient_token(case))
+    tracking.mkdir(parents=True)
+    (tracking / "tracking.json").write_text("{}", encoding="utf-8")
+    status = _status_path(project_id)
+    status.parent.mkdir(parents=True, exist_ok=True)
+    status.write_text("{}", encoding="utf-8")
+    with SessionLocal() as db:
+        db.add(case)
+        db.add(CatalogPatientIndex(dataset_id=dataset["id"], source_id="217385", study_dates=["2000-01-02"]))
+        db.commit()
+        index_id = db.scalar(select(CatalogPatientIndex.id).where(CatalogPatientIndex.dataset_id == dataset["id"]))
+    study_id = assigned(admin, case)
+    assert reader.delete(f"/api/projects/{project_id}").status_code == 403
+    assert admin.delete("/api/projects/lung-ct").status_code == 409
+    removed = admin.delete(f"/api/projects/{project_id}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["dataset_id"] == dataset["id"]
+    assert admin.get("/api/catalog?q=Synthetic&modality=CT").json()["total"] == 1
+    manifest = admin.get(f'/api/catalog/{dataset["id"]}/cohort').json()
+    assert manifest["total"] == 1 and manifest["items"][0]["id"] == item["id"]
+    assert project_id not in [row["id"] for row in admin.get("/api/workspace").json()["projects"]]
+    assert project_id not in [row["id"] for row in reader.get("/api/projects").json()]
+    assert "lung-ct" in [row["id"] for row in admin.get("/api/projects").json()]
+    assert not directory.exists() and not tracking.exists() and not status.exists()
+    with SessionLocal() as db:
+        assert db.get(CatalogDataset, dataset["id"]) is not None
+        assert db.get(CatalogPatientIndex, index_id) is not None
+        assert db.get(WorkspaceCase, case.id) is None
+        assert db.get(WorkspaceAssignment, study_id) is None
+        assert db.get(WorkspaceProject, project_id) is None
+    again = admin.post(f'/api/catalog/{dataset["id"]}/use')
+    assert again.status_code == 201, again.text
+    assert again.json()["created"] is True and again.json()["project_id"] != project_id
+
+
 def test_discovery_keeps_unknown_fields_and_rejects_unexpected_payload(monkeypatch):
     import httpx
     from app import catalog_connectors

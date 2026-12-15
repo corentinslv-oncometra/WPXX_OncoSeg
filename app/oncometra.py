@@ -310,6 +310,78 @@ def _storage_path(path):
     return resolved
 
 
+_STUDY_ROWS = (
+    WorkspaceFeatureJob, LungSegmentationJob, AnnotationTaskEvent, AnnotationReviewEvent,
+    AnnotationRevision, ViewerMeasurement, AiArtifact, AiTask, Report, Appointment,
+    BillingItem, WorklistItem, AnnotationHead, WorkspaceAssignment,
+)
+
+
+def _drop_studies(db, study_ids):
+    if not study_ids:
+        return
+    for model in _STUDY_ROWS:
+        db.execute(delete(model).where(model.study_id.in_(study_ids)))
+    db.execute(delete(StudyRecord).where(StudyRecord.id.in_(study_ids)))
+
+
+def remove_storage(path):
+    """Delete one workspace file or folder. A path outside storage is refused."""
+    target = _storage_path(path)
+    if not target.exists():
+        return
+    if target.is_file():
+        target.unlink()
+        return
+    shutil.rmtree(target)
+
+
+def delete_opened_cohort(db, project_id: str):
+    """Remove one opened cohort. The catalog dataset, its index and its manifest stay."""
+    from app.services.cohort_autoseg import cohort_status, forget_cohort
+    from app.services.lesion_followup import _tracking_dir, patient_token
+
+    project = db.get(WorkspaceProject, project_id)
+    if project is None:
+        raise HTTPException(404, "Cohorte introuvable.")
+    link = db.scalar(select(ProjectDataset).where(ProjectDataset.project_id == project_id))
+    if link is None:
+        raise HTTPException(409, "Cette entrée n’est pas une cohorte ouverte depuis un dataset.")
+    if cohort_status(project_id).get("state") == "running":
+        raise HTTPException(409, "La segmentation IA de cette cohorte est en cours. Attendez la fin du calcul avant de la supprimer.")
+    dataset_id = link.dataset_id
+    cases = list(db.scalars(select(WorkspaceCase).where(WorkspaceCase.project_id == project_id)))
+    case_ids = [case.id for case in cases]
+    paths = [image_directory(case) for case in cases]
+    seen = set()
+    for case in cases:
+        token = patient_token(case)
+        if token in seen:
+            continue
+        seen.add(token)
+        paths.append(_tracking_dir(token))
+    study_ids = list(db.scalars(select(WorkspaceAssignment.study_id).where(
+        WorkspaceAssignment.case_id.in_(case_ids)))) if case_ids else []
+    paths.extend(lung.store.study_dir(study_id) for study_id in study_ids)
+    _drop_studies(db, study_ids)
+    db.execute(delete(CaseSourceLink).where(CaseSourceLink.project_id == project_id))
+    db.flush()
+    for case in cases:
+        patient = db.scalar(select(Patient).where(Patient.patient_id == case.patient_id))
+        db.delete(case)
+        db.flush()
+        if patient and not db.scalar(select(StudyRecord.id).where(StudyRecord.patient_pk == patient.id)):
+            db.delete(patient)
+    for account in db.scalars(select(WorkspaceUser)):
+        current = list(account.projects or [])
+        if project_id in current:
+            account.projects = [item for item in current if item != project_id]
+    db.execute(delete(ProjectDataset).where(ProjectDataset.project_id == project_id))
+    paths.append(forget_cohort(project_id))
+    db.delete(project)
+    return dataset_id, paths
+
+
 def retire_seeded_demo_cases(db):
     """Remove MSD demonstration volumes seeded into the workspace.
 
@@ -325,14 +397,8 @@ def retire_seeded_demo_cases(db):
     study_ids = list(db.scalars(select(WorkspaceAssignment.study_id).where(WorkspaceAssignment.case_id.in_(case_ids))))
     paths = [image_directory(case) for case in cases]
     paths.extend(lung.store.study_dir(study_id) for study_id in study_ids)
-    if study_ids:
-        for model in (
-            WorkspaceFeatureJob, LungSegmentationJob, AnnotationTaskEvent, AnnotationReviewEvent,
-            AnnotationRevision, ViewerMeasurement, AiArtifact, AiTask, Report, Appointment,
-            BillingItem, WorklistItem, AnnotationHead, WorkspaceAssignment,
-        ):
-            db.execute(delete(model).where(model.study_id.in_(study_ids)))
-        db.execute(delete(StudyRecord).where(StudyRecord.id.in_(study_ids)))
+    _drop_studies(db, study_ids)
+    if case_ids:
         db.execute(delete(CaseSourceLink).where(CaseSourceLink.case_id.in_(case_ids)))
     db.flush()
     for case in cases:
@@ -690,7 +756,7 @@ async def import_images(project_id: str = Form(...), patient_id: str = Form(...)
 
 
 class LocalFolderImport(BaseModel):
-    path: str = Field(min_length=1, max_length=300)
+    path: str = Field(min_length=1, max_length=1024)
     deidentified: bool = False
 
 
@@ -714,7 +780,7 @@ def local_import_status(project_id: str, user=Depends(current_user)):
 
 
 class LocalCatalogScan(BaseModel):
-    path: str = Field(min_length=1, max_length=300)
+    path: str = Field(min_length=1, max_length=1024)
 
 
 @app.post("/api/projects/{project_id}/local-catalog/scan", status_code=202)
@@ -758,7 +824,7 @@ def local_catalog_patient(project_id: str, path: str = "", patient_id: str = "",
 
 
 class LocalExam(BaseModel):
-    path: str = Field(min_length=1, max_length=300)
+    path: str = Field(min_length=1, max_length=1024)
     patient_id: str = Field(min_length=1, max_length=200)
     timepoint_id: str = Field(min_length=1, max_length=500)
 

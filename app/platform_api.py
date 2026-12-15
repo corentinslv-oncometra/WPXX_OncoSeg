@@ -297,6 +297,18 @@ def build_router(current_user, require_admin, require_project, audit):
             db.refresh(row)
             return project_payload(row)
 
+    @router.delete("/projects/{project_id}")
+    def delete_project(project_id: str, user=Depends(current_user)):
+        require_admin(user)
+        from app.oncometra import delete_opened_cohort, remove_storage
+        with SessionLocal() as db:
+            dataset_id, paths = delete_opened_cohort(db, project_id)
+            audit(db, user, "cohort_deleted", project_id, {"dataset_id": dataset_id})
+            db.commit()
+        for path in paths:
+            remove_storage(path)
+        return {"ok": True, "dataset_id": dataset_id}
+
     @router.get("/projects/{project_id}/members")
     def members(project_id: str, user=Depends(current_user)):
         require_admin(user)

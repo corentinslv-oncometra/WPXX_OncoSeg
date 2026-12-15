@@ -61,6 +61,13 @@ def exams_in_folder(root: Path, choose) -> list[dict]:
     return exams
 
 
+def forget_cohort(project_id: str) -> Path:
+    """Drop the in-memory segmentation job and return its status file."""
+    with _lock:
+        _jobs.pop(project_id, None)
+    return _status_path(project_id)
+
+
 def cohort_status(project_id: str) -> dict:
     with _lock:
         job = _jobs.get(project_id)

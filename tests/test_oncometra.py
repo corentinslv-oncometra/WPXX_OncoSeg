@@ -401,6 +401,30 @@ def test_tumor_segment_is_painted_in_ct_coordinates():
     assert not is_tumor_text("Portal vein", "vessels")
 
 
+def test_a_nifti_folder_on_disk_lists_one_volume_per_date(tmp_path):
+    from app.services.local_dicom_import import _scan_catalog, resolve_data_dir
+
+    patient = tmp_path / "217385"
+    first = patient / "01-02-1999-NLST-ACRIN-71084"
+    second = patient / "01-02-2000-NLST-ACRIN-81719"
+    for study, name in ((first, "older.nii.gz"), (second, "newer.nii.gz")):
+        (study / "resampled").mkdir(parents=True)
+        image = sitk.GetImageFromArray(np.zeros((4, 4, 4), np.int16))
+        image.SetSpacing((1.0, 1.0, 1.0))
+        sitk.WriteImage(image, str(study / "point_2.nii.gz"), True)
+        sitk.WriteImage(image, str(study / "resampled" / name), True)
+    (patient / "register_Byr0_FUyr1").mkdir()
+    catalog = _scan_catalog(tmp_path, str(tmp_path))
+    assert [item["id"] for item in catalog["patients"]] == ["217385"]
+    labels = [item["label"] for item in catalog["patients"][0]["timepoints"]]
+    assert labels == ["1999-01-02 · volume", "2000-01-02 · volume"]
+    assert catalog["patients"][0]["timepoints"][1]["id"].endswith("resampled/newer.nii.gz")
+    assert resolve_data_dir(str(tmp_path)) == tmp_path.resolve()
+    one_date = _scan_catalog(second, str(second))
+    assert one_date["patients"][0]["id"] == "217385"
+    assert one_date["patients"][0]["timepoints"][0]["label"] == "2000-01-02 · volume"
+
+
 def test_local_catalog_opens_one_timepoint(clients):
     admin, _, _ = clients
     root = Path(os.environ["APP_STORAGE_ROOT"]) / "incoming"

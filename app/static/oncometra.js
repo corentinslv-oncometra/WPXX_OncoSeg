@@ -1,4 +1,4 @@
-import {platformWorkspace} from '/assets/platform-workspace.mjs?v=cohorts-18';
+import {platformWorkspace} from '/assets/platform-workspace.mjs?v=datasets-20';
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const roleName = value => ({admin:'Administrateur', reviewer:'Radiologue', junior_annotator:'Annotateur', senior_annotator:'Annotateur senior'}[value] || value);
@@ -93,7 +93,7 @@ async function renderCohorts(){
       ? `<button class="primary" data-ai-project="${escape(project.id)}" ${running?'disabled':''}>AI segmentation</button><small data-ai-status="${escape(project.id)}" ${aiLine(ai)?'':'hidden'}>${escape(aiLine(ai))}</small>`
       : '';
     const manage=state.user.role==='admin'
-      ? `${aiButton}<button data-browse-project="${project.id}">Choisir un patient</button><button data-import-project="${project.id}">Importer des fichiers</button>`
+      ? `${aiButton}<button data-browse-project="${project.id}">Choisir un patient</button><button data-import-project="${project.id}">Importer des fichiers</button><button class="danger" data-delete-project="${escape(project.id)}">Supprimer</button>`
       : '';
     return `<tr><td><strong>${escape(project.name)}</strong><small>${escape(project.dataset.name)} · ${project.modality==='MR'?'IRM':'CT'}</small>${gaps.length?`<small>Encore : ${escape(gaps.join(', '))}</small>`:''}</td><td><span class="status ${status.id}">${escape(status.label)}</span></td><td>${project.cases}</td><td>${project.approved}</td><td><div class="row-actions">${manage}${project.cases?`<button data-project="${project.id}">Voir les examens</button>`:''}</div></td></tr>`;
   }).join('');
@@ -309,7 +309,7 @@ async function loadPatientPicker(form){
   if(!form.deidentified.checked) throw new Error('Confirmez que les images sont dé-identifiées.');
   const projectId=new FormData(form).get('project_id');
   const path=$('local-path').value.trim();
-  if(!path) throw new Error('Indiquez un dossier dans data.');
+  if(!path) throw new Error('Indiquez le dossier des images.');
   $('local-status').textContent='Lecture des patients…';
   const catalog=await watchCatalogScan(projectId, path);
   if(!catalog.patients.length){
@@ -321,7 +321,7 @@ async function loadPatientPicker(form){
   renderPatientPicker();
 }
 function browseDataset(projectId){
-  showModal('Choisir un examen',`<form id="import-form"><p class="small-note">Un seul patient et un seul temps sont chargés. La liste Patients dans la visionneuse ouvre les autres temps.</p><label class="form-label">Dossier déjà dans data<input id="local-path" value="TCIA_Data/hcc_tace_seg" spellcheck="false"></label><input type="hidden" name="project_id" value="${escape(projectId)}"><label class="form-label"><span><input name="deidentified" type="checkbox" required> Ces images sont dé-identifiées et autorisées pour cette cohorte.</span></label><div id="local-status" class="small-note"></div><button class="primary">Afficher les patients</button></form>`);
+  showModal('Choisir un examen',`<form id="import-form"><p class="small-note">Un seul patient et un seul temps sont chargés. La liste Patients dans la visionneuse ouvre les autres temps.</p><label class="form-label">Dossier des images<input id="local-path" value="" placeholder="C:\\Users\\...\\NIFTI" spellcheck="false"></label><p class="small-note">Le dossier est lu là où il se trouve, sur cet ordinateur.</p><input type="hidden" name="project_id" value="${escape(projectId)}"><label class="form-label"><span><input name="deidentified" type="checkbox" required> Ces images sont dé-identifiées et autorisées pour cette cohorte.</span></label><div id="local-status" class="small-note"></div><button class="primary">Afficher les patients</button></form>`);
   $('import-form').onsubmit=action(async event=>{event.preventDefault();await loadPatientPicker(event.target);});
 }
 async function openBrowsed(target){
@@ -432,7 +432,7 @@ function importImages(cohortItem=null, projectId=''){
   const cohorts=cohortProjects();
   if(!cohorts.length) return toast('Ouvrez d’abord un dataset.', true);
   const selected=projectId||state.project||cohorts[0].id;
-  showModal('Importer des images',`<form id="import-form"><div id="import-live" hidden><h3 id="import-progress-title">Import</h3><p id="import-progress-detail"></p><p id="import-progress-percent" class="detection-percent">0 %</p><div class="detection-track" aria-hidden="true"><span id="import-progress-bar"></span></div><p id="import-progress-error" class="error" hidden></p></div><label class="form-label">Cohorte<select name="project_id">${projectOptions(false, selected)}</select></label><label class="form-label">Identifiant d’examen<input name="patient_id" maxlength="120" value="${escape(cohortItem?.patient_id||'')}" ${cohortItem?'readonly':''} placeholder="ex. COHORTE-012"></label>${cohortItem?`<input type="hidden" name="cohort_item_id" value="${cohortItem.id}">`:''}<div id="drop-zone" class="drop-zone">Déposez des fichiers DICOM, un dossier, une archive ZIP ou un volume NIfTI<label>Choisir des fichiers<input id="upload-files" type="file" multiple></label><label>Choisir un dossier<input id="upload-folder" type="file" multiple webkitdirectory></label><p id="file-count">Aucun fichier</p></div><p class="small-note">Le dépôt depuis le navigateur est limité à 256 Mo.</p><label class="form-label">Dossier déjà dans data<input id="local-path" value="TCIA_Data/hcc_tace_seg" spellcheck="false"></label><div id="local-status" class="small-note">Un seul patient et un seul temps sont ouverts. Le reste du dossier reste sur le disque.</div><label class="form-label"><span><input name="deidentified" type="checkbox" required> Ces images sont dé-identifiées et autorisées pour cette cohorte.</span></label><button type="submit" id="import-local" class="primary">Choisir un patient</button><button type="submit" id="upload-submit">Importer la sélection</button></form>`);
+  showModal('Importer des images',`<form id="import-form"><div id="import-live" hidden><h3 id="import-progress-title">Import</h3><p id="import-progress-detail"></p><p id="import-progress-percent" class="detection-percent">0 %</p><div class="detection-track" aria-hidden="true"><span id="import-progress-bar"></span></div><p id="import-progress-error" class="error" hidden></p></div><label class="form-label">Cohorte<select name="project_id">${projectOptions(false, selected)}</select></label><label class="form-label">Identifiant d’examen<input name="patient_id" maxlength="120" value="${escape(cohortItem?.patient_id||'')}" ${cohortItem?'readonly':''} placeholder="ex. COHORTE-012"></label>${cohortItem?`<input type="hidden" name="cohort_item_id" value="${cohortItem.id}">`:''}<div id="drop-zone" class="drop-zone">Déposez des fichiers DICOM, un dossier, une archive ZIP ou un volume NIfTI<label>Choisir des fichiers<input id="upload-files" type="file" multiple></label><label>Choisir un dossier<input id="upload-folder" type="file" multiple webkitdirectory></label><p id="file-count">Aucun fichier</p></div><p class="small-note">Le dépôt depuis le navigateur est limité à 256 Mo.</p><label class="form-label">Dossier des images<input id="local-path" value="" placeholder="C:\\Users\\...\\NIFTI" spellcheck="false"></label><div id="local-status" class="small-note">Indiquez le dossier sur cet ordinateur, puis affichez les examens. Rien n’est recopié dans data.</div><label class="form-label"><span><input name="deidentified" type="checkbox" required> Ces images sont dé-identifiées et autorisées pour cette cohorte.</span></label><button type="submit" id="import-local" class="primary">Choisir un patient</button><button type="submit" id="upload-submit">Importer la sélection</button></form>`);
   let files=[];
   function selectedFiles(list){files=[...list];$('file-count').textContent=`${files.length} fichier${files.length>1?'s':''}`;}
   $('upload-files').onchange=event=>selectedFiles(event.target.files);
@@ -443,7 +443,7 @@ function importImages(cohortItem=null, projectId=''){
     showImportProgress('Dossier sélectionné', {
       percent:100,
       message:`${count} fichiers retenus.`,
-      error:tooBig?'Ce dossier dépasse la limite du navigateur : 3 000 fichiers et 256 Mo. Placez-le dans data, indiquez ce chemin, puis cliquez sur Choisir un patient.':'',
+      error:tooBig?'Ce dossier dépasse la limite du navigateur : 3 000 fichiers et 256 Mo. Indiquez son chemin dans Dossier des images, puis cliquez sur Choisir un patient.':'',
     });
   };
   const zone=$('drop-zone');zone.ondragover=event=>event.preventDefault();zone.ondrop=action(async event=>{event.preventDefault();const {collectDirectoryEntries}=await import('/import-files.mjs');const entries=[...event.dataTransfer.items].map(item=>item.webkitGetAsEntry?.()).filter(Boolean);if(entries.length){const result=await collectDirectoryEntries(entries);selectedFiles(result.map(item=>item.file));}else selectedFiles(event.dataTransfer.files);});
@@ -458,7 +458,7 @@ function importImages(cohortItem=null, projectId=''){
         throw new Error('Sélectionnez des images, ou choisissez un patient.');
       }
       if(files.length>3000){
-        paintImportProgress({percent:100, message:`${files.length} fichiers retenus.`, error:'Cette sélection est trop grande pour le navigateur. Placez le dossier dans data, indiquez ce chemin, puis cliquez sur Choisir un patient.'});
+        paintImportProgress({percent:100, message:`${files.length} fichiers retenus.`, error:'Cette sélection est trop grande pour le navigateur. Indiquez le chemin du dossier, puis cliquez sur Choisir un patient.'});
         throw new Error('Cette sélection est trop grande. Choisissez un patient et un temps.');
       }
       let bytes=0;
@@ -470,7 +470,7 @@ function importImages(cohortItem=null, projectId=''){
         }
       }
       if(bytes>256*1024*1024){
-        paintImportProgress({percent:100, message:`${files.length} fichiers retenus.`, error:'Cette sélection dépasse 256 Mo. Placez le dossier dans data, indiquez ce chemin, puis cliquez sur Choisir un patient.'});
+        paintImportProgress({percent:100, message:`${files.length} fichiers retenus.`, error:'Cette sélection dépasse 256 Mo. Indiquez le chemin du dossier, puis cliquez sur Choisir un patient.'});
         throw new Error('Cette sélection est trop grande. Choisissez un patient et un temps.');
       }
       const data=new FormData(event.target);
@@ -515,6 +515,19 @@ $('content').addEventListener('click',action(async event=>{
   if(button.dataset.project){state.project=button.dataset.project;state.status='';state.query='';return showTab('review');}
   if(button.dataset.browseProject)return browseDataset(button.dataset.browseProject);
   if(button.dataset.importProject)return importImages(null, button.dataset.importProject);
+  if(button.dataset.deleteProject){
+    const project=cohortProjects().find(item=>item.id===button.dataset.deleteProject);
+    showModal('Supprimer la cohorte',`<form id="delete-cohort-form"><p>La cohorte <strong>${escape(project?.name||'cette cohorte')}</strong> est retirée, avec les examens ouverts et leurs annotations.</p><p>Le dataset reste dans Datasets exploitables. La cohorte pourra être rouverte ensuite.</p><button class="danger">Supprimer</button></form>`);
+    $('delete-cohort-form').onsubmit=action(async event=>{
+      event.preventDefault();
+      await api(`/api/projects/${button.dataset.deleteProject}`,null,'DELETE');
+      $('modal').close();
+      if(state.project===button.dataset.deleteProject) state.project='';
+      await refresh();
+      toast('Cohorte supprimée. Le dataset est toujours dans Datasets exploitables.');
+    });
+    return;
+  }
   if(button.dataset.begin){const row=await api(`/api/cases/${button.dataset.begin}/assign`,{});await refresh(false);return openAssignment(row.id);}
   if(button.dataset.open)return openAssignment(button.dataset.open);
   if(button.dataset.assign)return assignReader(button.dataset.assign);

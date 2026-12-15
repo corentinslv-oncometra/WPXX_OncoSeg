@@ -1,7 +1,7 @@
-"""Import a DICOM folder that is already stored under the app data directory.
+"""Open a folder of exams that is already on this computer.
 
-The browser upload stays capped. A collection of several gigabytes is read
-from disk, one series at a time, and turned into cohort exams.
+The browser upload stays capped. A collection is read from the path the user
+gives, whether it sits under data or anywhere else on the machine.
 """
 
 from pathlib import Path
@@ -23,22 +23,43 @@ _scans: dict[str, dict] = {}
 
 
 def resolve_data_dir(relative: str) -> Path:
-    text = relative.strip().replace("\\", "/").lstrip("/")
-    if not text or ".." in Path(text).parts or text.split("/", 1)[0] == "workspace":
-        raise ValueError("Choisissez un dossier de dataset à l’intérieur de data.")
+    """The folder the user named. An absolute path is read where it stands."""
+    text = relative.strip().strip('"').strip()
+    if not text or ".." in Path(text).parts:
+        raise ValueError("Indiquez le dossier des images.")
+    candidate = Path(text)
+    if candidate.is_absolute():
+        resolved = candidate.resolve()
+        if resolved == Path(resolved.anchor):
+            raise ValueError("Indiquez le dossier du dataset, pas un disque entier.")
+        if not resolved.is_dir():
+            raise ValueError("Ce dossier est introuvable.")
+        return resolved
+    text = text.replace("\\", "/").lstrip("/")
+    if not text or text.split("/", 1)[0] == "workspace":
+        raise ValueError("Indiquez le dossier des images.")
     root = DATA_ROOT.resolve()
-    candidate = (root / text).resolve()
-    if not candidate.is_relative_to(root) or candidate == root:
-        raise ValueError("Choisissez un dossier de dataset à l’intérieur de data.")
-    if not candidate.is_dir():
-        raise ValueError("Ce dossier est introuvable dans data.")
-    return candidate
+    resolved = (root / text).resolve()
+    if not resolved.is_relative_to(root) or resolved == root:
+        raise ValueError("Indiquez le dossier des images.")
+    if not resolved.is_dir():
+        raise ValueError("Ce dossier est introuvable.")
+    return resolved
+
+
+def _canonical_path(relative: str) -> str:
+    text = relative.strip().strip('"').strip()
+    if Path(text).is_absolute():
+        return str(resolve_data_dir(text))
+    return text.replace("\\", "/").lstrip("/")
 
 
 def _study_date(name: str) -> str:
     parts = name.split("-")
-    if len(parts) >= 3 and len(parts[0]) == 4 and parts[0].isdigit() and len(parts[1]) == 2 and len(parts[2]) == 2:
-        return f"{parts[0]}-{parts[1]}-{parts[2]}"
+    if len(parts) >= 3 and len(parts[0]) == 4 and parts[0].isdigit() and len(parts[1]) == 2 and parts[2][:2].isdigit():
+        return f"{parts[0]}-{parts[1]}-{parts[2][:2]}"
+    if len(parts) >= 3 and len(parts[0]) == 2 and parts[0].isdigit() and len(parts[1]) == 2 and parts[1].isdigit() and parts[2][:4].isdigit():
+        return f"{parts[2][:4]}-{parts[0]}-{parts[1]}"
     return name[:40]
 
 
@@ -60,33 +81,77 @@ def scan_catalog(relative: str) -> dict:
     return catalog
 
 
+def _is_volume(path: Path) -> bool:
+    name = path.name.lower()
+    return path.is_file() and (name.endswith(".nii.gz") or name.endswith(".nii")) and not name.startswith("point")
+
+
+def _nifti_volume(study_dir: Path) -> Path | None:
+    """One CT volume for a visit. The resampled copy wins over a point or a mask."""
+    folders = [study_dir / "resampled", study_dir]
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        volumes = [path for path in folder.iterdir() if _is_volume(path)]
+        if volumes:
+            return max(volumes, key=lambda path: path.stat().st_size)
+    return None
+
+
+def _timepoints_in_patient(patient_dir: Path, root: Path) -> list[dict]:
+    if not patient_dir.is_dir():
+        return []
+    series_points = []
+    for study_dir in sorted((path for path in patient_dir.iterdir() if path.is_dir()), key=lambda path: path.name):
+        if study_dir.name.lower() == "resampled":
+            continue
+        dicom = []
+        for series_dir in sorted((path for path in study_dir.iterdir() if path.is_dir()), key=lambda path: path.name):
+            slices = sum(1 for path in series_dir.iterdir() if path.is_file() and path.suffix.lower() == ".dcm")
+            if slices < 2:
+                continue
+            dicom.append({
+                "id": series_dir.relative_to(root).as_posix(),
+                "label": f"{_study_date(study_dir.name)} · {_series_label(series_dir.name)} · {slices} coupes",
+                "slices": slices,
+            })
+        if dicom:
+            series_points.extend(dicom)
+            continue
+        volume = _nifti_volume(study_dir)
+        if volume is not None:
+            series_points.append({
+                "id": volume.relative_to(root).as_posix(),
+                "label": f"{_study_date(study_dir.name)} · volume",
+                "slices": 1,
+            })
+    return series_points
+
+
 def _scan_catalog(root: Path, relative: str, on_patient=None) -> dict:
-    patient_dirs = sorted((path for path in root.iterdir() if path.is_dir()), key=lambda path: path.name)
+    children = sorted((path for path in root.iterdir() if path.is_dir()), key=lambda path: path.name)
+    patient_dirs = [path for path in children if _timepoints_in_patient(path, root)]
+    if not patient_dirs and _timepoints_in_patient(root, root):
+        patient_dirs = [root]
+    patients = []
     total = len(patient_dirs)
     if on_patient is not None:
         on_patient(0, total)
-    patients = []
     for index, patient_dir in enumerate(patient_dirs, start=1):
-        timepoints = []
-        for study_dir in sorted((path for path in patient_dir.iterdir() if path.is_dir()), key=lambda path: path.name):
-            for series_dir in sorted((path for path in study_dir.iterdir() if path.is_dir()), key=lambda path: path.name):
-                slices = sum(1 for path in series_dir.iterdir() if path.is_file() and path.suffix.lower() == ".dcm")
-                if slices < 2:
-                    continue
-                date = _study_date(study_dir.name)
-                label = _series_label(series_dir.name)
-                timepoints.append({
-                    "id": series_dir.relative_to(root).as_posix(),
-                    "label": f"{date} · {label} · {slices} coupes",
-                    "slices": slices,
-                })
-        if timepoints:
-            timepoints.sort(key=lambda item: item["label"])
-            patients.append({"id": patient_dir.name, "timepoints": timepoints})
+        timepoints = _timepoints_in_patient(patient_dir, root)
+        timepoints.sort(key=lambda item: item["label"])
+        patients.append({"id": patient_dir.name, "timepoints": timepoints})
         if on_patient is not None:
             on_patient(index, total)
-    text = relative.strip().replace("\\", "/").lstrip("/")
-    return {"path": text, "patients": patients}
+    if not patients:
+        volume = _nifti_volume(root)
+        if volume is not None and root.name.lower() != "resampled":
+            patients.append({"id": root.parent.name or root.name, "timepoints": [{
+                "id": volume.relative_to(root).as_posix(),
+                "label": f"{_study_date(root.name)} · volume",
+                "slices": 1,
+            }]})
+    return {"path": _canonical_path(relative), "patients": patients}
 
 
 def _scan_view(key: str) -> dict:
@@ -274,36 +339,50 @@ def ensure_local_case(project_id: str, relative: str, patient_id: str, timepoint
 
     catalog = scan_catalog(relative)
     _locate(catalog, patient_id, timepoint_id)
-    root = resolve_data_dir(relative)
-    series_dir = (root / timepoint_id).resolve()
-    if not series_dir.is_relative_to(root) or not series_dir.is_dir():
-        raise ValueError("Cette série est introuvable dans le dossier.")
     with SessionLocal() as db:
         project = db.get(WorkspaceProject, project_id)
         if project is None:
             raise ValueError("Cohorte introuvable")
         modality = project.modality
         existing = list(db.scalars(select(WorkspaceCase).where(WorkspaceCase.project_id == project_id)))
+    root = resolve_data_dir(relative)
+    target = (root / timepoint_id).resolve()
+    if not target.is_relative_to(root) or not target.exists():
+        raise ValueError("Cet examen est introuvable dans le dossier.")
+    if target.is_file():
+        image = sitk.ReadImage(str(target))
+        if image.GetNumberOfPixels() > MAX_VOXELS:
+            raise ValueError("Ce volume dépasse la taille ouvrable dans la visionneuse.")
+        lung.validate_image(image)
+        if not np.isfinite(sitk.GetArrayViewFromImage(image)).all():
+            raise ValueError("Valeurs d’image non finies")
+        image = sitk.DICOMOrient(image, "LPS")
+        if not np.allclose(image.GetDirection(), np.eye(3).ravel(), atol=1e-4):
+            raise ValueError("Acquisition oblique")
+        header = {"modality": "", "series_uid": "", "study_uid": ""}
+        series_dir = target.parent
+    else:
+        series_dir = target
+        names = sitk.ImageSeriesReader.GetGDCMSeriesFileNames(str(series_dir))
+        if len(names) < 2:
+            raise ValueError("Cette série n’a pas assez de coupes pour être ouverte.")
+        header = _header(names[0])
+        if header["rows"] * header["cols"] * len(names) > MAX_VOXELS:
+            raise ValueError("Ce volume dépasse la taille ouvrable dans la visionneuse.")
+        image = read_dicom_series_from_dir(series_dir)
+        lung.validate_image(image)
+        if header["modality"] and header["modality"] != modality:
+            raise ValueError(f"Cette série est en {header['modality']}, la cohorte attend du {modality}.")
+        if not np.isfinite(sitk.GetArrayViewFromImage(image)).all():
+            raise ValueError("Valeurs d’image non finies")
+        image = sitk.DICOMOrient(image, "LPS")
+        if not np.allclose(image.GetDirection(), np.eye(3).ravel(), atol=1e-4):
+            raise ValueError("Acquisition oblique")
     for case in existing:
         source = case.source or {}
         if source.get("local_path") == catalog["path"] and source.get("local_patient") == patient_id and source.get("local_timepoint") == timepoint_id:
             _store_tumor_reference(case.id, series_dir)
             return case.id
-    names = sitk.ImageSeriesReader.GetGDCMSeriesFileNames(str(series_dir))
-    if len(names) < 2:
-        raise ValueError("Cette série n’a pas assez de coupes pour être ouverte.")
-    header = _header(names[0])
-    if header["rows"] * header["cols"] * len(names) > MAX_VOXELS:
-        raise ValueError("Ce volume dépasse la taille ouvrable dans la visionneuse.")
-    image = read_dicom_series_from_dir(series_dir)
-    lung.validate_image(image)
-    if header["modality"] and header["modality"] != modality:
-        raise ValueError(f"Cette série est en {header['modality']}, la cohorte attend du {modality}.")
-    if not np.isfinite(sitk.GetArrayViewFromImage(image)).all():
-        raise ValueError("Valeurs d’image non finies")
-    image = sitk.DICOMOrient(image, "LPS")
-    if not np.allclose(image.GetDirection(), np.eye(3).ravel(), atol=1e-4):
-        raise ValueError("Acquisition oblique")
     position = catalog_position(relative, patient_id, timepoint_id)
     exam_id = f"{patient_id} · {position['label']}"[:100]
     case = WorkspaceCase(
