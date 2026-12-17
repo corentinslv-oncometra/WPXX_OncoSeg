@@ -129,3 +129,5 @@ dialog:has(.ds-detail){width:min(920px,calc(100vw - 30px))}
 .detection-actions button[hidden]{display:none}
 #detection-dice{margin:8px 0 0;font-weight:650}
 .app-nav button[hidden]{display:none}
+.cohort-identity{width:1%;white-space:nowrap}
+.cohort-identity strong,.cohort-identity .cohort-dataset{white-space:nowrap}

@@ -48,9 +48,8 @@ function cohortGaps(project){
   return gaps;
 }
 function aiLine(status){
-  if(!status || status.state==='idle') return '';
-  if(status.state==='running') return `${status.done}/${status.total || '…'} · ${status.detail || 'Segmentation en cours'}`;
-  return status.error || status.detail || '';
+  if(!status || status.state!=='running') return '';
+  return `${status.done}/${status.total || '…'} · ${status.detail || 'Segmentation en cours'}`;
 }
 async function loadAiStatus(){
   if(state.user?.role!=='admin') return;
@@ -98,7 +97,7 @@ async function renderCohorts(){
     const remove=state.user.role==='admin'
       ? `<button class="danger icon-delete" data-delete-project="${escape(project.id)}" aria-label="Supprimer" title="Supprimer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6m4-6v6"/></svg></button>`
       : '';
-    return `<tr><td><strong>${escape(project.name)}</strong><small>${escape(project.dataset.name)} · ${project.modality==='MR'?'IRM':'CT'}</small>${gaps.length?`<small>Encore : ${escape(gaps.join(', '))}</small>`:''}</td><td><span class="status ${status.id}">${escape(status.label)}</span></td><td>${project.cases}</td><td>${project.approved}</td><td><div class="row-actions">${manage}${project.cases?`<button data-project="${project.id}">Voir les examens</button>`:''}${remove}</div></td></tr>`;
+    return `<tr><td class="cohort-identity"><strong>${escape(project.name)}</strong><small class="cohort-dataset">${escape(project.dataset.name)} · ${project.modality==='MR'?'IRM':'CT'}</small>${gaps.length?`<small>Encore : ${escape(gaps.join(', '))}</small>`:''}</td><td><span class="status ${status.id}">${escape(status.label)}</span></td><td>${project.cases}</td><td>${project.approved}</td><td><div class="row-actions">${manage}${project.cases?`<button data-project="${project.id}">Voir les examens</button>`:''}${remove}</div></td></tr>`;
   }).join('');
   const admin=state.user.role==='admin';
   $('content').innerHTML=heading('Cohortes',admin?'Les cohortes ouvertes à partir du catalogue.':'Les cohortes qui vous sont affectées.')+`<section class="table-panel">${cohorts.length?`<div class="table-scroll"><table><thead><tr><th>Cohorte</th><th>État</th><th>Images</th><th>Validés</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty"><h2>Aucune cohorte</h2><p>'+(admin?'Choisissez un dataset exploitable.':'Aucune cohorte ne vous est encore affectée.')+'</p></div>'}</section>${admin?'<p class="small-note">AI segmentation envoie les examens CT un par un sur un GPU Kaggle. Dès que la segmentation d’un examen est revenue, ses masques sont rangés dans la visionneuse. Le segment SEG déjà présent est conservé pour la comparaison. Les masques déjà calculés ne sont pas relancés.</p>':''}`;
